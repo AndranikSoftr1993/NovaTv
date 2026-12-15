@@ -1,20 +1,37 @@
 # Nova TV
 
-A minimal, private IPTV player for **Android TV**. Xtream Codes only, live TV
-with categories and favorites.
+A minimal, private IPTV player for **Android TV** (also runs on Android phones).
+Xtream Codes only.
 
-## Using it
+## What's in it
 
-| On the remote | What happens |
-|---|---|
-| OK on a category | Shows that category's channels |
-| OK on a channel | Plays it |
-| Hold OK (or Menu) on a channel | Adds / removes it from Favorites |
-| Up / Down (or Ch+ / Ch−) while watching | Previous / next channel in the same list |
-| OK while watching | Shows the channel banner |
-| Back while watching | Returns to the list, on the same channel |
+- **Left menu:** Home, Search, Live TV, TV guide, Movies & Series, Favorites, and your profile/Settings.
+- **Home:** the channel you watched last with a big Watch button, your favorites, recently watched channels,
+  and movies/series you're partway through.
+- **Live TV:** categories, channel list with what's on now and next.
+- **TV guide:** a time grid per category or favorites; jump to 2 days ago, yesterday, tonight or tomorrow.
+  Past shows play from the start when your provider records that channel (catch-up, marked ⟲).
+- **Movies & Series:** poster grids with categories, detail pages, seasons and episodes, "My list",
+  resume where you stopped, next episode plays automatically.
+- **Search:** channels, movies and series.
+- **Player:** pause, rewind live TV up to 2 hours and Go live (on channels your provider records),
+  quality, audio language and subtitles, channel list, favorite / My list.
+- **Auto-switch:** if a channel freezes, the app switches to another entry in your playlist that carries
+  the same channel ("now playing stream 2 of 4").
+- **Profiles:** up to 6, each with its own favorites, history, list and progress. Kids profiles only show
+  children's categories, and leaving a kids profile needs the PIN when one is set.
 
-If a stream stops, the player reconnects by itself up to 3 times.
+## Remote control
+
+| Where | Key | What happens |
+|---|---|---|
+| Channel list | OK | Play |
+| Channel list | Hold OK / Menu | Add or remove favorite |
+| Player (no controls shown) | Up / Down, Ch+ / Ch− | Previous / next channel |
+| Player | Left / Right | Rewind / forward (30 s live, 10 s movies) |
+| Player | OK | Show the control bar |
+| Player | Back | Hide controls, then back to the list |
+| Guide | Left / Right at the edge | Scroll the time |
 
 ## Security
 
