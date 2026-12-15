@@ -38,6 +38,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -177,6 +180,21 @@ fun PlayerScreen(state: AppState) {
                 }
             }
             .focusable()
+            // Touch: tap shows the banner, swipe up/down changes channel.
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { infoVisible = true; infoTick += 1 })
+            }
+            .pointerInput(Unit) {
+                var total = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { total = 0f },
+                    onDragEnd = {
+                        if (total < -120f) zap(+1) else if (total > 120f) zap(-1)
+                        total = 0f
+                    },
+                    onVerticalDrag = { _, dy -> total += dy },
+                )
+            }
     ) {
         AndroidView(
             factory = { ctx ->

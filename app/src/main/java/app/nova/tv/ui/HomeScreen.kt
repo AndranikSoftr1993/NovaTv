@@ -36,6 +36,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,6 +47,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.focus.FocusRequester as RowFocus
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -216,6 +220,9 @@ private fun ChannelRow(
     onLongPress: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val rowFocus = remember { RowFocus() }
+    val tap by rememberUpdatedState(onClick)
+    val hold by rememberUpdatedState(onLongPress)
     // [0] = OK went down on this row, [1] = the press already became a long press
     val press = remember { BooleanArray(2) }
 
@@ -254,7 +261,15 @@ private fun ChannelRow(
                     else -> false
                 }
             }
+            .focusRequester(rowFocus)
             .focusable()
+            // Touch screens (phones, tablets): tap = watch, long press = favorite.
+            .pointerInput(channel.streamId) {
+                detectTapGestures(
+                    onTap = { runCatching { rowFocus.requestFocus() }; tap() },
+                    onLongPress = { runCatching { rowFocus.requestFocus() }; hold() },
+                )
+            }
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
