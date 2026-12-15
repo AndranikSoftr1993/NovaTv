@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Only the system certificate store is trusted (user-installed CAs are ignored,
+  which blocks most interception proxies).
+  Cleartext is permitted at the OS level because many Xtream providers only
+  serve plain HTTP, but the app itself refuses http:// servers unless the user
+  explicitly turns on "Allow unencrypted connection" at sign-in.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

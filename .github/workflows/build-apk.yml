@@ -1,0 +1,58 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      # Optional: sign with your own key so every new APK installs over the old one.
+      # Add the four NOVA_* secrets in Settings > Secrets and variables > Actions.
+      - name: Prepare signing key
+        env:
+          NOVA_KEYSTORE_B64: ${{ secrets.NOVA_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$NOVA_KEYSTORE_B64" ]; then
+            echo "$NOVA_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "NOVA_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "Signing with your release key."
+          else
+            echo "No signing secrets set: the APK is signed with a temporary debug key."
+          fi
+
+      - name: Build release APK
+        env:
+          NOVA_KEYSTORE_PASSWORD: ${{ secrets.NOVA_KEYSTORE_PASSWORD }}
+          NOVA_KEY_ALIAS: ${{ secrets.NOVA_KEY_ALIAS }}
+          NOVA_KEY_PASSWORD: ${{ secrets.NOVA_KEY_PASSWORD }}
+        run: gradle :app:assembleRelease --stacktrace
+
+      - name: Rename APK
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/*.apk out/NovaTV.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NovaTV-apk
+          path: out/NovaTV.apk
+          if-no-files-found: error
