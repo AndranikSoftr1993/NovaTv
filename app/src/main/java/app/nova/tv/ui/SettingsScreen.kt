@@ -28,14 +28,13 @@ import java.util.Date
 
 @Composable
 fun SettingsScreen(state: AppState) {
-    BackHandler { state.screen = Screen.Home }
+    BackHandler { state.openSection(app.nova.tv.Section.Home) }
     var hasPin by remember { mutableStateOf(state.store.hasPin) }
     var confirmSignOut by remember { mutableStateOf(false) }
     val first = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
 
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 64.dp, vertical = 40.dp),
+        Modifier.fillMaxSize().padding(start = 24.dp, end = 64.dp, top = 32.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text("Settings", style = Nova.Title.copy(fontSize = 28.sp))

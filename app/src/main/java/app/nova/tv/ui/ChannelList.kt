@@ -71,9 +71,10 @@ private val hhmm = SimpleDateFormat("HH:mm", Locale.getDefault())
 fun fmtTime(ms: Long): String = hhmm.format(Date(ms))
 
 @Composable
-fun HomeScreen(state: AppState) {
+fun ChannelListSection(state: AppState, grabFocus: Boolean) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val favoritesOnly = state.tab == Tab.Favorites
 
     val visible by remember {
         derivedStateOf {
@@ -91,42 +92,36 @@ fun HomeScreen(state: AppState) {
     val byId = remember(state.channels) { state.channels.associateBy { it.streamId } }
 
     // Put focus back on the channel the user was on (e.g. after leaving the player).
-    val restoreId = remember { state.focusedStreamId ?: visible.firstOrNull()?.streamId }
+    val restoreId = remember(state.tab) {
+        state.focusedStreamId?.takeIf { id -> visible.any { it.streamId == id } } ?: visible.firstOrNull()?.streamId
+    }
     val restore = remember { FocusRequester() }
-    val fallbackFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(state.tab) {
         val idx = visible.indexOfFirst { it.streamId == restoreId }
-        if (idx >= 0) {
-            listState.scrollToItem((idx - 3).coerceAtLeast(0))
+        if (idx >= 0) listState.scrollToItem((idx - 3).coerceAtLeast(0))
+        if (grabFocus && idx >= 0) {
             delay(50)
-            if (runCatching { restore.requestFocus() }.isFailure) runCatching { fallbackFocus.requestFocus() }
-        } else {
-            runCatching { fallbackFocus.requestFocus() }
+            runCatching { restore.requestFocus() }
         }
     }
 
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(15_000) } }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 28.dp)) {
-        // ----- Top bar -----
+    Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 48.dp, top = 28.dp)) {
+        // ----- Header -----
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TopTab("All channels", state.tab == Tab.All, Modifier.focusRequester(fallbackFocus)) {
-                state.tab = Tab.All; scope.launch { listState.scrollToItem(0) }
-            }
-            Spacer(Modifier.width(28.dp))
-            TopTab("Favorites", state.tab == Tab.Favorites) {
-                state.tab = Tab.Favorites; scope.launch { listState.scrollToItem(0) }
+            Text(if (favoritesOnly) "Favorites" else "Live TV", style = Nova.Title.copy(fontSize = 24.sp))
+            if (favoritesOnly && visible.isNotEmpty()) {
+                Text("  ${visible.size}", style = Nova.Title.copy(fontSize = 24.sp, color = Nova.Dim))
             }
             Spacer(Modifier.weight(1f))
             Text(fmtTime(now), style = Nova.Body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium))
-            Spacer(Modifier.width(16.dp))
-            TvButton("Settings", { state.screen = Screen.Settings })
         }
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(16.dp))
 
         // ----- Category chips -----
-        if (state.tab == Tab.All) {
+        if (!favoritesOnly) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(end = 48.dp)) {
                 item {
                     TvButton(
@@ -152,7 +147,7 @@ fun HomeScreen(state: AppState) {
             Box(Modifier.weight(0.58f).fillMaxHeight()) {
                 if (visible.isEmpty()) {
                     Text(
-                        if (state.tab == Tab.Favorites) "No favorites yet.\nHold OK on any channel to add it here."
+                        if (favoritesOnly) "No favorites yet.\nHold OK on any channel to add it here."
                         else "No channels in this category.",
                         style = Nova.Body.copy(color = Nova.Muted, fontSize = 16.sp),
                         modifier = Modifier.padding(top = 24.dp, start = 8.dp),
@@ -185,33 +180,12 @@ fun HomeScreen(state: AppState) {
     }
 }
 
-@Composable
-private fun TopTab(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val source = remember { MutableInteractionSource() }
-    val focused by source.collectIsFocusedAsState()
-    Box(
-        modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (focused) Nova.Surface2 else Color.Transparent)
-            .clickable(interactionSource = source, indication = null, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-    ) {
-        Text(
-            text,
-            style = Nova.Title.copy(
-                fontSize = 22.sp,
-                color = if (selected || focused) Nova.Text else Nova.Dim,
-            ),
-        )
-    }
-}
-
 /**
  * One channel line. OK = watch, hold OK (or Menu) = add/remove favorite.
  * Key handling is done by hand so a long press doesn't also start playback.
  */
 @Composable
-private fun ChannelRow(
+fun ChannelRow(
     channel: Channel,
     favorite: Boolean,
     modifier: Modifier,
@@ -329,7 +303,7 @@ fun Logo(channel: Channel, modifier: Modifier, big: Boolean = false) {
 }
 
 @Composable
-private fun PreviewPanel(state: AppState, channel: Channel, now: Long) {
+fun PreviewPanel(state: AppState, channel: Channel, now: Long) {
     var epg by remember(channel.streamId) { mutableStateOf<List<Programme>?>(null) }
     LaunchedEffect(channel.streamId) {
         delay(300) // don't hit the server while the user scrolls quickly

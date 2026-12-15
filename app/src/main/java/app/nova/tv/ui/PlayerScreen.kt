@@ -124,6 +124,7 @@ fun PlayerScreen(state: AppState) {
     LaunchedEffect(channel.streamId) {
         state.playIndex = index
         state.focusedStreamId = channel.streamId
+        state.markWatched(channel.streamId)
         retries = 0; message = null
         player.setMediaItem(MediaItem.fromUri(api.streamUrl(channel.streamId)))
         player.prepare()

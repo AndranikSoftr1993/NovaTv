@@ -12,14 +12,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.Box
 import app.nova.tv.data.SecureStore
-import app.nova.tv.ui.HomeScreen
+import app.nova.tv.ui.MainShell
 import app.nova.tv.ui.LoadingScreen
 import app.nova.tv.ui.LoginScreen
 import app.nova.tv.ui.Nova
 import app.nova.tv.ui.PinMode
 import app.nova.tv.ui.PinScreen
 import app.nova.tv.ui.PlayerScreen
-import app.nova.tv.ui.SettingsScreen
 
 class MainActivity : ComponentActivity() {
 
@@ -56,8 +55,7 @@ private fun App(state: AppState) {
         Screen.Locked -> PinScreen(state, PinMode.Unlock)
         Screen.SetPin -> PinScreen(state, PinMode.Set)
         Screen.Loading -> LoadingScreen(state)
-        Screen.Home -> HomeScreen(state)
+        Screen.Home -> MainShell(state)
         Screen.Player -> PlayerScreen(state)
-        Screen.Settings -> SettingsScreen(state)
     }
 }

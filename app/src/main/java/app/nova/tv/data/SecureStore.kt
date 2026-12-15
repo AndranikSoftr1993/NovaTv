@@ -57,6 +57,17 @@ class SecureStore(context: Context) {
         prefs.edit().putString(K_FAVS, encrypt(ids.joinToString(","))).apply()
     }
 
+    // ---------- Recently watched (stream ids, newest first) ----------
+
+    fun loadRecents(): List<Int> {
+        val raw = decrypt(prefs.getString(K_RECENTS, null)) ?: return emptyList()
+        return raw.split(',').mapNotNull { it.toIntOrNull() }
+    }
+
+    fun saveRecents(ids: List<Int>) {
+        prefs.edit().putString(K_RECENTS, encrypt(ids.joinToString(","))).apply()
+    }
+
     // ---------- PIN lock ----------
 
     val hasPin: Boolean get() = prefs.contains(K_PIN_HASH)
@@ -173,6 +184,7 @@ class SecureStore(context: Context) {
         private const val K_PASS = "p"
         private const val K_CLEARTEXT = "c"
         private const val K_FAVS = "f"
+        private const val K_RECENTS = "r"
         private const val K_PIN_HASH = "ph"
         private const val K_PIN_SALT = "ps"
         private const val K_PIN_FAILS = "pf"

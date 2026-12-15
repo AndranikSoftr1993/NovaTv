@@ -13,8 +13,11 @@ import app.nova.tv.data.SecureStore
 import app.nova.tv.data.XtreamApi
 import app.nova.tv.data.XtreamException
 
-enum class Screen { Login, Locked, Loading, Home, Player, Settings, SetPin }
+enum class Screen { Login, Locked, Loading, Home, Player, SetPin }
 enum class Tab { All, Favorites }
+
+/** Pages reachable from the left-side menu. */
+enum class Section { Home, Search, Live, Favorites, Settings }
 
 /** Holds everything the screens share. Lives as long as the activity. */
 class AppState(val store: SecureStore) {
@@ -29,7 +32,10 @@ class AppState(val store: SecureStore) {
     var loadError by mutableStateOf<String?>(null)
 
     // What the home screen was showing, so Back from the player returns to the same spot.
+    var section by mutableStateOf(Section.Home)
     var tab by mutableStateOf(Tab.All)
+    var searchQuery by mutableStateOf("")
+    val recents = mutableStateListOf<Int>()
     var categoryId by mutableStateOf<String?>(null)
     var focusedStreamId by mutableStateOf<Int?>(null)
 
@@ -48,6 +54,7 @@ class AppState(val store: SecureStore) {
         api = runCatching { XtreamApi(creds) }.getOrNull()
         if (api == null) { screen = Screen.Login; return }
         favorites.clear(); favorites.addAll(store.loadFavorites())
+        recents.clear(); recents.addAll(store.loadRecents())
         screen = if (store.hasPin) Screen.Locked else Screen.Loading
     }
 
@@ -59,6 +66,7 @@ class AppState(val store: SecureStore) {
         api = newApi
         account = info
         favorites.clear(); favorites.addAll(store.loadFavorites())
+        recents.clear(); recents.addAll(store.loadRecents())
         screen = Screen.Loading
     }
 
@@ -87,6 +95,23 @@ class AppState(val store: SecureStore) {
         store.saveFavorites(favorites.toList())
     }
 
+    fun openSection(s: Section) {
+        section = s
+        when (s) {
+            Section.Live -> tab = Tab.All
+            Section.Favorites -> tab = Tab.Favorites
+            else -> {}
+        }
+    }
+
+    /** Remembers the last 12 channels watched, newest first. */
+    fun markWatched(id: Int) {
+        recents.remove(id)
+        recents.add(0, id)
+        while (recents.size > 12) recents.removeAt(recents.lastIndex)
+        store.saveRecents(recents.toList())
+    }
+
     suspend fun epg(streamId: Int): List<Programme> {
         val now = System.currentTimeMillis()
         epgCache[streamId]?.let { (at, list) ->
@@ -109,7 +134,8 @@ class AppState(val store: SecureStore) {
         store.wipeAll()
         api = null; account = null
         channels = emptyList(); categories = emptyList()
-        favorites.clear(); epgCache.clear()
+        favorites.clear(); recents.clear(); epgCache.clear()
+        section = Section.Home; searchQuery = ""
         tab = Tab.All; categoryId = null; focusedStreamId = null
         screen = Screen.Login
     }

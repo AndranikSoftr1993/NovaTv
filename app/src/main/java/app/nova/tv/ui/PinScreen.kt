@@ -45,7 +45,7 @@ fun PinScreen(state: AppState, mode: PinMode) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 
-    if (mode == PinMode.Set) BackHandler { state.screen = Screen.Settings }
+    if (mode == PinMode.Set) BackHandler { state.section = app.nova.tv.Section.Settings; state.screen = Screen.Home }
 
     fun submit(pin: String) {
         when (mode) {
@@ -66,7 +66,8 @@ fun PinScreen(state: AppState, mode: PinMode) {
                     firstEntry = pin; error = null
                 } else if (first == pin) {
                     state.store.setPin(pin)
-                    state.screen = Screen.Settings
+                    state.section = app.nova.tv.Section.Settings
+                    state.screen = Screen.Home
                 } else {
                     firstEntry = null; error = "The PINs didn't match. Start again."
                 }
