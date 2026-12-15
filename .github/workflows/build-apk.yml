@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -54,3 +54,15 @@ jobs:
           name: NovaTV-apk
           path: out/NovaTV.apk
           if-no-files-found: error
+
+      # Publish each build as a GitHub Release so the TV can download it from a fixed link:
+      # https://github.com/<owner>/<repo>/releases/latest/download/NovaTV.apk
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" out/NovaTV.apk \
+            --repo "${{ github.repository }}" \
+            --title "Nova TV build ${{ github.run_number }}" \
+            --notes "Download NovaTV.apk below and install it on your Android TV." \
+            --latest
