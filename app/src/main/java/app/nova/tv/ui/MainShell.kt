@@ -71,6 +71,13 @@ import app.nova.tv.AppState
 import app.nova.tv.Section
 import app.nova.tv.data.Channel
 import app.nova.tv.data.Programme
+import app.nova.tv.data.SeriesItem
+import app.nova.tv.data.VodItem
+import app.nova.tv.Detail
+import app.nova.tv.MediaTab
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
 
@@ -90,7 +97,7 @@ fun MainShell(state: AppState) {
     }
 
     Row(Modifier.fillMaxSize()) {
-        NavRail(state.section) { s ->
+        NavRail(state, state.section) { s ->
             grabFocus = false
             state.openSection(s)
         }
@@ -99,6 +106,8 @@ fun MainShell(state: AppState) {
                 Section.Home -> HomeSection(state, grabFocus)
                 Section.Search -> SearchSection(state, grabFocus)
                 Section.Live, Section.Favorites -> ChannelListSection(state, grabFocus)
+                Section.Guide -> GuideSection(state, grabFocus)
+                Section.Movies -> MoviesSection(state, grabFocus)
                 Section.Settings -> SettingsScreen(state)
             }
         }
@@ -108,7 +117,7 @@ fun MainShell(state: AppState) {
 // ---------------------------------------------------------------- menu
 
 @Composable
-private fun NavRail(current: Section, onSelect: (Section) -> Unit) {
+private fun NavRail(state: AppState, current: Section, onSelect: (Section) -> Unit) {
     Column(
         Modifier.width(72.dp).fillMaxHeight().padding(vertical = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -121,15 +130,16 @@ private fun NavRail(current: Section, onSelect: (Section) -> Unit) {
             Icon(if (sel) Icons.Filled.Search else Icons.Outlined.Search, "Search", tint = tint)
         }
         Box(Modifier.padding(vertical = 8.dp).width(22.dp).height(1.dp).background(Nova.Line))
-        RailItem(current == Section.Live, { onSelect(Section.Live) }) { tint, _ ->
-            TvGlyph(tint)
-        }
+        RailItem(current == Section.Live, { onSelect(Section.Live) }) { tint, _ -> TvGlyph(tint) }
+        RailItem(current == Section.Guide, { onSelect(Section.Guide) }) { tint, _ -> GuideGlyph(tint) }
+        RailItem(current == Section.Movies, { onSelect(Section.Movies) }) { tint, _ -> FilmGlyph(tint) }
         RailItem(current == Section.Favorites, { onSelect(Section.Favorites) }) { tint, _ ->
             Icon(Icons.Filled.Star, "Favorites", tint = tint)
         }
         Spacer(Modifier.weight(1.4f))
+        val p = state.profile
         RailItem(current == Section.Settings, { onSelect(Section.Settings) }, circle = true) { tint, sel ->
-            Icon(if (sel) Icons.Filled.Person else Icons.Outlined.Person, "Settings", tint = tint)
+            if (p != null && !sel) Avatar(p, 30.dp) else Icon(if (sel) Icons.Filled.Person else Icons.Outlined.Person, "Settings", tint = tint)
         }
     }
 }
@@ -184,6 +194,35 @@ private fun TvGlyph(tint: Color) {
     }
 }
 
+@Composable
+private fun GuideGlyph(tint: Color) {
+    Canvas(Modifier.size(20.dp)) {
+        val w = size.width
+        val h = size.height
+        val sw = w * 0.1f
+        for (row in 0..2) {
+            val y = h * (0.2f + row * 0.3f)
+            drawLine(tint, Offset(w * 0.05f, y), Offset(w * 0.3f, y), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, Offset(w * 0.45f, y), Offset(w * 0.95f, y), strokeWidth = sw, cap = StrokeCap.Round)
+        }
+    }
+}
+
+@Composable
+private fun FilmGlyph(tint: Color) {
+    Canvas(Modifier.size(20.dp)) {
+        val w = size.width
+        val h = size.height
+        drawRoundRect(
+            color = tint, topLeft = Offset(w * 0.12f, h * 0.08f), size = Size(w * 0.76f, h * 0.84f),
+            cornerRadius = CornerRadius(w * 0.1f), style = Stroke(width = w * 0.1f),
+        )
+        drawLine(tint, Offset(w * 0.12f, h * 0.5f), Offset(w * 0.88f, h * 0.5f), strokeWidth = w * 0.08f)
+        drawLine(tint, Offset(w * 0.35f, h * 0.08f), Offset(w * 0.35f, h * 0.92f), strokeWidth = w * 0.08f)
+        drawLine(tint, Offset(w * 0.65f, h * 0.08f), Offset(w * 0.65f, h * 0.92f), strokeWidth = w * 0.08f)
+    }
+}
+
 // ---------------------------------------------------------------- home page
 
 @Composable
@@ -192,6 +231,22 @@ private fun HomeSection(state: AppState, grabFocus: Boolean) {
     val favs = state.favorites.toList().mapNotNull { byId[it] }
     val recent = state.recents.toList().mapNotNull { byId[it] }
     val featured = recent.firstOrNull() ?: favs.firstOrNull() ?: state.channels.firstOrNull()
+
+    // Movies and series in progress, newest first.
+    val hasProgress = state.progress.keys.any { it.startsWith("m") || it.startsWith("s") }
+    LaunchedEffect(hasProgress) { if (hasProgress) state.loadMedia() }
+    val keepWatching: List<Pair<String, Any>> = remember(state.progress.toMap(), state.vod, state.series) {
+        val movies = state.vod.associateBy { it.id }
+        val shows = state.series.associateBy { it.id }
+        state.progress.entries
+            .filter { it.key.startsWith("m") || it.key.startsWith("s") }
+            .sortedByDescending { it.value[2] }
+            .mapNotNull { (k, _) ->
+                val id = k.drop(1).toIntOrNull() ?: return@mapNotNull null
+                if (k[0] == 'm') movies[id]?.let { k to (it as Any) } else shows[id]?.let { k to (it as Any) }
+            }
+            .take(20)
+    }
 
     val watchFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
@@ -225,8 +280,30 @@ private fun HomeSection(state: AppState, grabFocus: Boolean) {
         }
         if (recent.isNotEmpty()) {
             item {
-                ShelfTitle("Continue watching")
+                ShelfTitle("Recently watched")
                 Shelf(recent, live = true) { i -> state.play(recent, i) }
+            }
+        }
+        if (keepWatching.isNotEmpty()) {
+            item {
+                ShelfTitle("Keep watching")
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 48.dp),
+                ) {
+                    items(keepWatching, key = { it.first }) { (k, v) ->
+                        Box(Modifier.width(110.dp)) {
+                            when (v) {
+                                is VodItem -> PosterCard(v.name, v.poster, null, state.progress[k]?.let { p ->
+                                    if (p[1] > 0) (p[0].toFloat() / p[1]).coerceIn(0f, 1f) else null
+                                }) { state.openSection(Section.Movies); state.detail = Detail.MovieDetail(v) }
+                                is SeriesItem -> PosterCard(v.name, v.cover, null, null) {
+                                    state.openSection(Section.Movies); state.detail = Detail.SeriesDetail(v)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -378,6 +455,14 @@ private fun SearchSection(state: AppState, grabFocus: Boolean) {
         else state.channels.asSequence().filter { it.name.contains(q, ignoreCase = true) }.take(300).toList()
     }
     val byId = remember(state.channels) { state.channels.associateBy { it.streamId } }
+    var kind by remember { mutableStateOf(MediaTab.MyList) } // MyList here means "Channels"
+    LaunchedEffect(q.isNotEmpty()) { if (q.isNotEmpty()) state.loadMedia() }
+    val movieHits = remember(q, state.vod) {
+        if (q.isEmpty()) emptyList() else state.vod.asSequence().filter { it.name.contains(q, ignoreCase = true) }.take(200).toList()
+    }
+    val seriesHits = remember(q, state.series) {
+        if (q.isEmpty()) emptyList() else state.series.asSequence().filter { it.name.contains(q, ignoreCase = true) }.take(200).toList()
+    }
     val restoreId = remember { state.focusedStreamId?.takeIf { id -> results.any { it.streamId == id } } }
     val restore = remember { FocusRequester() }
     LaunchedEffect(Unit) {
@@ -410,11 +495,37 @@ private fun SearchSection(state: AppState, grabFocus: Boolean) {
                 cursorColor = Color.White,
             ),
         )
-        Spacer(Modifier.height(14.dp))
-        Row(Modifier.fillMaxSize()) {
+        Spacer(Modifier.height(10.dp))
+        if (q.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TvButton("Channels  ${results.size}", { kind = MediaTab.MyList }, selected = kind == MediaTab.MyList)
+                TvButton("Movies  ${movieHits.size}", { kind = MediaTab.Movies }, selected = kind == MediaTab.Movies)
+                TvButton("Series  ${seriesHits.size}", { kind = MediaTab.Series }, selected = kind == MediaTab.Series)
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        if (q.isNotEmpty() && kind != MediaTab.MyList) {
+            val tiles: List<Triple<String, String?, () -> Unit>> = if (kind == MediaTab.Movies) {
+                movieHits.map { m -> Triple(m.name, m.poster, { state.openSection(Section.Movies); state.detail = Detail.MovieDetail(m) }) }
+            } else {
+                seriesHits.map { m -> Triple(m.name, m.cover, { state.openSection(Section.Movies); state.detail = Detail.SeriesDetail(m) }) }
+            }
+            if (tiles.isEmpty()) {
+                Text(if (state.mediaLoading) "Searching movies and series…" else "Nothing matches \"$q\".", style = Nova.Body.copy(color = Nova.Muted))
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(110.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = PaddingValues(bottom = 60.dp, start = 4.dp, end = 4.dp, top = 4.dp),
+                ) {
+                    items(tiles.size) { i -> val t = tiles[i]; PosterCard(t.first, t.second, null, null, t.third) }
+                }
+            }
+        } else Row(Modifier.fillMaxSize()) {
             Box(Modifier.weight(0.58f).fillMaxHeight()) {
                 when {
-                    q.isEmpty() -> Text("Press OK on the box above to type.", style = Nova.Body.copy(color = Nova.Muted))
+                    q.isEmpty() -> Text("Press OK on the box above to type. Searches channels, movies and series.", style = Nova.Body.copy(color = Nova.Muted))
                     results.isEmpty() -> Text("No channels match \"$q\".", style = Nova.Body.copy(color = Nova.Muted))
                     else -> LazyColumn(
                         state = listState,

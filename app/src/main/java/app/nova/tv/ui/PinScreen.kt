@@ -54,7 +54,14 @@ fun PinScreen(state: AppState, mode: PinMode) {
                 if (wait > 0) {
                     error = "Too many wrong tries. Wait ${(wait / 1000) + 1} s."
                 } else if (state.store.checkPin(pin)) {
-                    state.screen = if (state.channels.isEmpty()) Screen.Loading else Screen.Home
+                    val target = state.unlockTarget
+                    state.unlockTarget = null
+                    state.screen = when {
+                        state.channels.isEmpty() -> Screen.Loading
+                        target != null -> target
+                        state.profile == null -> Screen.Profiles
+                        else -> Screen.Home
+                    }
                 } else {
                     val w = state.store.pinLockRemainingMs()
                     error = if (w > 0) "Wrong PIN. Locked for ${(w / 1000) + 1} s." else "Wrong PIN."

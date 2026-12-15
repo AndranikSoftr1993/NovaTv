@@ -2,22 +2,44 @@ package app.nova.tv
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.nova.tv.data.AccountInfo
 import app.nova.tv.data.Category
 import app.nova.tv.data.Channel
 import app.nova.tv.data.Credentials
+import app.nova.tv.data.Episode
+import app.nova.tv.data.Profile
 import app.nova.tv.data.Programme
 import app.nova.tv.data.SecureStore
+import app.nova.tv.data.SeriesItem
+import app.nova.tv.data.VodItem
 import app.nova.tv.data.XtreamApi
 import app.nova.tv.data.XtreamException
+import org.json.JSONArray
+import org.json.JSONObject
 
-enum class Screen { Login, Locked, Loading, Home, Player, SetPin }
+enum class Screen { Login, Locked, Loading, Profiles, Home, Player, SetPin }
 enum class Tab { All, Favorites }
 
 /** Pages reachable from the left-side menu. */
-enum class Section { Home, Search, Live, Favorites, Settings }
+enum class Section { Home, Search, Live, Favorites, Guide, Movies, Settings }
+enum class MediaTab { Movies, Series, MyList }
+
+/** What the player is showing. */
+sealed interface Playback {
+    data class Live(val list: List<Channel>, val index: Int) : Playback
+    data class Catchup(val channel: Channel, val programme: Programme) : Playback
+    data class Movie(val item: VodItem, val startMs: Long = 0) : Playback
+    data class Show(val series: SeriesItem, val episode: Episode, val all: List<Episode>, val startMs: Long = 0) : Playback
+}
+
+/** A movie or series page opened from the Movies & Series section. */
+sealed interface Detail {
+    data class MovieDetail(val item: VodItem) : Detail
+    data class SeriesDetail(val item: SeriesItem) : Detail
+}
 
 /** Holds everything the screens share. Lives as long as the activity. */
 class AppState(val store: SecureStore) {
@@ -26,35 +48,62 @@ class AppState(val store: SecureStore) {
     var api: XtreamApi? = null
         private set
     var account by mutableStateOf<AccountInfo?>(null)
-    var categories by mutableStateOf<List<Category>>(emptyList())
-    var channels by mutableStateOf<List<Channel>>(emptyList())
-    val favorites = mutableStateListOf<Int>()
     var loadError by mutableStateOf<String?>(null)
 
-    // What the home screen was showing, so Back from the player returns to the same spot.
+    // ---------- Live TV (filtered for the current profile) ----------
+    private var allCategories: List<Category> = emptyList()
+    private var allChannels: List<Channel> = emptyList()
+    var categories by mutableStateOf<List<Category>>(emptyList())
+    var channels by mutableStateOf<List<Channel>>(emptyList())
+
+    // ---------- Movies & series (loaded the first time the section opens) ----------
+    private var allVodCats: List<Category> = emptyList()
+    private var allVod: List<VodItem> = emptyList()
+    private var allSeriesCats: List<Category> = emptyList()
+    private var allSeries: List<SeriesItem> = emptyList()
+    var vodCategories by mutableStateOf<List<Category>>(emptyList())
+    var vod by mutableStateOf<List<VodItem>>(emptyList())
+    var seriesCategories by mutableStateOf<List<Category>>(emptyList())
+    var series by mutableStateOf<List<SeriesItem>>(emptyList())
+    var mediaLoaded by mutableStateOf(false)
+    var mediaLoading by mutableStateOf(false)
+    var mediaError by mutableStateOf<String?>(null)
+
+    // ---------- Profiles ----------
+    val profiles = mutableStateListOf<Profile>()
+    var profile by mutableStateOf<Profile?>(null)
+    val favorites = mutableStateListOf<Int>()
+    val recents = mutableStateListOf<Int>()
+    /** "m<id>" for movies, "s<id>" for series. */
+    val myList = mutableStateListOf<String>()
+    /** "m<id>" / "e<id>" → [positionMs, durationMs, updatedAt]; "s<id>" → [lastEpisodeId, 0, updatedAt]. */
+    val progress = mutableStateMapOf<String, LongArray>()
+
+    // ---------- Navigation memory ----------
     var section by mutableStateOf(Section.Home)
     var tab by mutableStateOf(Tab.All)
+    var mediaTab by mutableStateOf(MediaTab.Movies)
+    var mediaCategoryId by mutableStateOf<String?>(null)
+    var detail by mutableStateOf<Detail?>(null)
     var searchQuery by mutableStateOf("")
-    val recents = mutableStateListOf<Int>()
     var categoryId by mutableStateOf<String?>(null)
+    var guideCategoryId by mutableStateOf<String?>(null)
     var focusedStreamId by mutableStateOf<Int?>(null)
+    var playback by mutableStateOf<Playback?>(null)
+    /** Where to go after the PIN is entered (e.g. leaving a kids profile). */
+    var unlockTarget: Screen? = null
 
-    // What the player zaps through with up/down.
-    var playList: List<Channel> = emptyList()
-    var playIndex by mutableStateOf(0)
+    private val epgCache = HashMap<Int, Pair<Long, List<Programme>>>()
+    private val fullEpgCache = HashMap<Int, Pair<Long, List<Programme>>>()
 
-    val epgCache = HashMap<Int, Pair<Long, List<Programme>>>()
+    // ================================================================ start / sign in
 
     fun start() {
         val creds = store.loadCredentials()
-        if (creds == null) {
-            screen = Screen.Login
-            return
-        }
+        if (creds == null) { screen = Screen.Login; return }
         api = runCatching { XtreamApi(creds) }.getOrNull()
         if (api == null) { screen = Screen.Login; return }
-        favorites.clear(); favorites.addAll(store.loadFavorites())
-        recents.clear(); recents.addAll(store.loadRecents())
+        loadProfiles()
         screen = if (store.hasPin) Screen.Locked else Screen.Loading
     }
 
@@ -65,9 +114,19 @@ class AppState(val store: SecureStore) {
         store.saveCredentials(creds)
         api = newApi
         account = info
-        favorites.clear(); favorites.addAll(store.loadFavorites())
-        recents.clear(); recents.addAll(store.loadRecents())
+        loadProfiles()
         screen = Screen.Loading
+    }
+
+    /** After the channel list is loaded (or the PIN is entered): pick a profile. */
+    fun afterLoaded() {
+        val remembered = store.rememberedProfile?.let { id -> profiles.firstOrNull { it.id == id } }
+        when {
+            profile != null -> screen = Screen.Home
+            profiles.size == 1 -> { selectProfile(profiles[0]); screen = Screen.Home }
+            remembered != null -> { selectProfile(remembered); screen = Screen.Home }
+            else -> screen = Screen.Profiles
+        }
     }
 
     suspend fun load() {
@@ -78,30 +137,147 @@ class AppState(val store: SecureStore) {
             val cats = a.liveCategories().distinctBy { it.id }
             val chans = a.liveChannels().distinctBy { it.streamId }
             val used = chans.mapNotNullTo(HashSet()) { it.categoryId }
-            categories = cats.filter { it.id in used }
-            channels = chans
-            if (categoryId != null && categories.none { it.id == categoryId }) categoryId = null
-            epgCache.clear()
-            screen = Screen.Home
+            allCategories = cats.filter { it.id in used }
+            allChannels = chans
+            altIndex = null
+            epgCache.clear(); fullEpgCache.clear()
+            applyProfileFilter()
+            afterLoaded()
         } catch (e: XtreamException) {
             loadError = e.message
         }
     }
 
+    suspend fun loadMedia(force: Boolean = false) {
+        if ((mediaLoaded && !force) || mediaLoading) return
+        val a = api ?: return
+        mediaLoading = true; mediaError = null
+        try {
+            allVodCats = a.vodCategories()
+            allVod = a.vodStreams().sortedByDescending { it.added }
+            allSeriesCats = runCatching { a.seriesCategories() }.getOrDefault(emptyList())
+            allSeries = runCatching { a.seriesList() }.getOrDefault(emptyList())
+            mediaLoaded = true
+            applyProfileFilter()
+        } catch (e: XtreamException) {
+            mediaError = e.message
+        } finally {
+            mediaLoading = false
+        }
+    }
+
+    // ================================================================ profiles
+
+    private fun loadProfiles() {
+        profiles.clear()
+        val raw = store.getSecret("profiles")
+        if (raw != null) {
+            runCatching {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    profiles += Profile(o.getInt("id"), o.getString("name"), o.optInt("color"), o.optBoolean("kids"))
+                }
+            }
+        }
+        if (profiles.isEmpty()) {
+            // First run (or upgrade from a version without profiles): one profile
+            // that inherits any favorites and history saved before.
+            val me = Profile(1, "Me", 0, false)
+            profiles += me
+            saveProfiles()
+            store.putSecret("fav_1", store.loadFavorites().joinToString(","))
+            store.putSecret("rec_1", store.loadRecents().joinToString(","))
+        }
+        profile = null
+    }
+
+    private fun saveProfiles() {
+        val arr = JSONArray()
+        profiles.forEach {
+            arr.put(JSONObject().put("id", it.id).put("name", it.name).put("color", it.color).put("kids", it.kids))
+        }
+        store.putSecret("profiles", arr.toString())
+    }
+
+    fun selectProfile(p: Profile) {
+        profile = p
+        fun ids(key: String) = store.getSecret(key)?.split(',')?.mapNotNull { it.toIntOrNull() } ?: emptyList()
+        favorites.clear(); favorites.addAll(ids("fav_${p.id}"))
+        recents.clear(); recents.addAll(ids("rec_${p.id}"))
+        myList.clear(); myList.addAll(store.getSecret("list_${p.id}")?.split(',')?.filter { it.isNotBlank() } ?: emptyList())
+        progress.clear()
+        store.getSecret("pos_${p.id}")?.let { raw ->
+            runCatching {
+                val o = JSONObject(raw)
+                o.keys().forEach { k ->
+                    val a = o.getJSONArray(k)
+                    progress[k] = longArrayOf(a.getLong(0), a.getLong(1), a.optLong(2))
+                }
+            }
+        }
+        section = Section.Home; detail = null; categoryId = null; mediaCategoryId = null
+        focusedStreamId = null; searchQuery = ""
+        applyProfileFilter()
+    }
+
+    fun addProfile(name: String, kids: Boolean): Profile? {
+        if (profiles.size >= MAX_PROFILES) return null
+        val id = (profiles.maxOfOrNull { it.id } ?: 0) + 1
+        val p = Profile(id, name.trim().ifEmpty { "Profile $id" }.take(20), id % AVATAR_COLORS, kids)
+        profiles += p
+        saveProfiles()
+        return p
+    }
+
+    fun updateProfile(p: Profile) {
+        val i = profiles.indexOfFirst { it.id == p.id }
+        if (i < 0) return
+        profiles[i] = p
+        saveProfiles()
+        if (profile?.id == p.id) { profile = p; applyProfileFilter() }
+    }
+
+    fun deleteProfile(p: Profile) {
+        if (profiles.size <= 1) return
+        profiles.removeAll { it.id == p.id }
+        saveProfiles()
+        listOf("fav_", "rec_", "list_", "pos_").forEach { store.removeSecret(it + p.id) }
+        if (store.rememberedProfile == p.id) store.rememberedProfile = null
+        if (profile?.id == p.id) { profile = null; screen = Screen.Profiles }
+    }
+
+    val isKids: Boolean get() = profile?.kids == true
+
+    /** Kids profiles only see children's categories; adult categories are always hidden for them. */
+    private fun applyProfileFilter() {
+        val kids = isKids
+        fun allowed(c: Category) = !kids || (KIDS.containsMatchIn(c.name) && !ADULT.containsMatchIn(c.name))
+        val liveCats = allCategories.filter(::allowed)
+        val liveIds = liveCats.mapTo(HashSet()) { it.id }
+        categories = liveCats
+        channels = if (kids) allChannels.filter { it.categoryId in liveIds } else allChannels
+        if (categoryId != null && categories.none { it.id == categoryId }) categoryId = null
+
+        val vCats = allVodCats.filter(::allowed)
+        val vIds = vCats.mapTo(HashSet()) { it.id }
+        vodCategories = vCats
+        vod = if (kids) allVod.filter { it.categoryId in vIds } else allVod
+        val sCats = allSeriesCats.filter(::allowed)
+        val sIds = sCats.mapTo(HashSet()) { it.id }
+        seriesCategories = sCats
+        series = if (kids) allSeries.filter { it.categoryId in sIds } else allSeries
+    }
+
+    // ================================================================ per-profile data
+
+    private fun pid() = profile?.id ?: 1
+
     fun isFavorite(id: Int) = id in favorites
 
     fun toggleFavorite(id: Int) {
         if (id in favorites) favorites.remove(id) else favorites.add(id)
-        store.saveFavorites(favorites.toList())
-    }
-
-    fun openSection(s: Section) {
-        section = s
-        when (s) {
-            Section.Live -> tab = Tab.All
-            Section.Favorites -> tab = Tab.Favorites
-            else -> {}
-        }
+        store.putSecret("fav_${pid()}", favorites.joinToString(","))
     }
 
     /** Remembers the last 12 channels watched, newest first. */
@@ -109,8 +285,74 @@ class AppState(val store: SecureStore) {
         recents.remove(id)
         recents.add(0, id)
         while (recents.size > 12) recents.removeAt(recents.lastIndex)
-        store.saveRecents(recents.toList())
+        store.putSecret("rec_${pid()}", recents.joinToString(","))
     }
+
+    fun inMyList(key: String) = key in myList
+
+    fun toggleMyList(key: String) {
+        if (key in myList) myList.remove(key) else myList.add(0, key)
+        store.putSecret("list_${pid()}", myList.joinToString(","))
+    }
+
+    fun saveProgress(key: String, posMs: Long, durMs: Long) {
+        // Finished (or barely started): forget the position so it starts fresh next time.
+        if (durMs > 0 && (posMs > durMs * 0.95 || posMs < 30_000)) {
+            if (posMs > durMs * 0.95) progress.remove(key)
+        } else {
+            progress[key] = longArrayOf(posMs, durMs, System.currentTimeMillis())
+        }
+        persistProgress()
+    }
+
+    fun rememberEpisode(seriesId: Int, episodeId: Int) {
+        progress["s$seriesId"] = longArrayOf(episodeId.toLong(), 0, System.currentTimeMillis())
+        persistProgress()
+    }
+
+    private fun persistProgress() {
+        // Keep the 300 most recent entries.
+        val entries = progress.entries.sortedByDescending { it.value[2] }.take(300)
+        val o = JSONObject()
+        entries.forEach { (k, v) -> o.put(k, JSONArray().put(v[0]).put(v[1]).put(v[2])) }
+        store.putSecret("pos_${pid()}", o.toString())
+    }
+
+    // ================================================================ navigation
+
+    fun openSection(s: Section) {
+        section = s
+        detail = null
+        when (s) {
+            Section.Live -> tab = Tab.All
+            Section.Favorites -> tab = Tab.Favorites
+            else -> {}
+        }
+    }
+
+    fun play(list: List<Channel>, index: Int) {
+        if (list.isEmpty()) return
+        playback = Playback.Live(list, index.coerceIn(0, list.lastIndex))
+        screen = Screen.Player
+    }
+
+    fun playCatchup(channel: Channel, programme: Programme) {
+        playback = Playback.Catchup(channel, programme)
+        screen = Screen.Player
+    }
+
+    fun playMovie(item: VodItem, startMs: Long = 0) {
+        playback = Playback.Movie(item, startMs)
+        screen = Screen.Player
+    }
+
+    fun playEpisode(series: SeriesItem, ep: Episode, all: List<Episode>, startMs: Long = 0) {
+        rememberEpisode(series.id, ep.id)
+        playback = Playback.Show(series, ep, all, startMs)
+        screen = Screen.Player
+    }
+
+    // ================================================================ guide
 
     suspend fun epg(streamId: Int): List<Programme> {
         val now = System.currentTimeMillis()
@@ -123,19 +365,40 @@ class AppState(val store: SecureStore) {
         return list
     }
 
-    fun play(list: List<Channel>, index: Int) {
-        if (list.isEmpty()) return
-        playList = list
-        playIndex = index.coerceIn(0, list.lastIndex)
-        screen = Screen.Player
+    suspend fun fullEpg(streamId: Int): List<Programme> {
+        val now = System.currentTimeMillis()
+        fullEpgCache[streamId]?.let { (at, list) -> if (now - at < 60 * 60_000) return list }
+        val list = api?.fullEpg(streamId) ?: emptyList()
+        fullEpgCache[streamId] = now to list
+        return list
     }
+
+    fun peekFullEpg(streamId: Int): List<Programme>? = fullEpgCache[streamId]?.second
+
+    // ================================================================ auto-switch
+
+    private var altIndex: Map<String, List<Channel>>? = null
+
+    /** Other entries in the playlist that carry the same channel (e.g. "UK: Sky Sports 1 HD" / "Sky Sports 1 FHD"). */
+    fun alternatesFor(ch: Channel): List<Channel> {
+        val idx = altIndex ?: allChannels.groupBy { normalizeName(it.name) }.also { altIndex = it }
+        return idx[normalizeName(ch.name)].orEmpty()
+    }
+
+    // ================================================================ sign out / lock
 
     fun signOut() {
         store.wipeAll()
         api = null; account = null
+        allChannels = emptyList(); allCategories = emptyList()
+        allVod = emptyList(); allVodCats = emptyList(); allSeries = emptyList(); allSeriesCats = emptyList()
         channels = emptyList(); categories = emptyList()
-        favorites.clear(); recents.clear(); epgCache.clear()
-        section = Section.Home; searchQuery = ""
+        vod = emptyList(); vodCategories = emptyList(); series = emptyList(); seriesCategories = emptyList()
+        mediaLoaded = false
+        profiles.clear(); profile = null
+        favorites.clear(); recents.clear(); myList.clear(); progress.clear()
+        epgCache.clear(); fullEpgCache.clear(); altIndex = null
+        section = Section.Home; searchQuery = ""; detail = null; playback = null
         tab = Tab.All; categoryId = null; focusedStreamId = null
         screen = Screen.Login
     }
@@ -145,5 +408,25 @@ class AppState(val store: SecureStore) {
         if (store.hasPin && screen != Screen.Login && screen != Screen.SetPin) {
             screen = Screen.Locked
         }
+    }
+
+    companion object {
+        const val MAX_PROFILES = 6
+        const val AVATAR_COLORS = 6
+
+        private val KIDS = Regex(
+            "kid|child|cartoon|anima|family|junior|disney|nick|baby|toon|enfant|kinder|niñ|infantil|bambin|çocuk|cocuk|детск|мульт|մանկ",
+            RegexOption.IGNORE_CASE,
+        )
+        private val ADULT = Regex("adult|xxx|18\\+|porn|erotic|for adults", RegexOption.IGNORE_CASE)
+
+        private val PREFIX = Regex("^\\s*[\\[(|]?[A-Za-z]{2,3}[\\])|:]\\s*[-|:]?\\s*")
+        private val TAGS = Regex("\\b(uhd|fhd|hd|sd|hq|lq|4k|8k|hevc|h265|h\\.265|backup|raw|vip|50fps|60fps|1080p?|720p?)\\b", RegexOption.IGNORE_CASE)
+
+        fun normalizeName(name: String): String =
+            name.replace(PREFIX, "")
+                .replace(TAGS, "")
+                .lowercase()
+                .filter { it.isLetterOrDigit() }
     }
 }

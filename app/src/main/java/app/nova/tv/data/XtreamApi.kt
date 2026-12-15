@@ -24,6 +24,10 @@ class XtreamApi(private val creds: Credentials) {
     var preferredExt: String = "ts"
         private set
 
+    /** Server time zone, needed to build catch-up (timeshift) links. */
+    var serverTimezone: String? = null
+        private set
+
     private fun apiUrl(action: String? = null, extra: Map<String, String> = emptyMap()): HttpUrl {
         val b = baseUrl.newBuilder()
             .addPathSegment("player_api.php")
@@ -80,11 +84,13 @@ class XtreamApi(private val creds: Credentials) {
                 for (i in 0 until arr.length()) formats += arr.optString(i)
             }
             preferredExt = if ("m3u8" in formats) "m3u8" else "ts"
+            serverTimezone = root.optJSONObject("server_info")?.optString("timezone")?.takeIf { it.isNotBlank() }
             AccountInfo(
                 status = status,
                 expiresAtMs = user.optString("exp_date").toLongOrNull()?.times(1000),
                 maxConnections = user.optString("max_connections").toIntOrNull(),
                 formats = formats,
+                timezone = serverTimezone,
             )
         }
     }
@@ -112,6 +118,8 @@ class XtreamApi(private val creds: Credentials) {
                     logo = obj["stream_icon"]?.takeIf { it.startsWith("http") },
                     categoryId = obj["category_id"],
                     epgChannelId = obj["epg_channel_id"],
+                    tvArchive = obj["tv_archive"]?.toDoubleOrNull()?.toInt() == 1,
+                    archiveDays = obj["tv_archive_duration"]?.toDoubleOrNull()?.toInt() ?: 0,
                 )
             }
             out.sortBy { it.number }
@@ -139,6 +147,182 @@ class XtreamApi(private val creds: Credentials) {
             }
         }.getOrDefault(emptyList())
     }
+
+    /** Full listings for one channel (several days when the provider has them). */
+    suspend fun fullEpg(streamId: Int): List<Programme> = withContext(Dispatchers.IO) {
+        runCatching {
+            call(apiUrl("get_simple_data_table", mapOf("stream_id" to streamId.toString()))) { resp ->
+                val root = JSONObject(resp.body?.string().orEmpty())
+                val arr = root.optJSONArray("epg_listings") ?: return@call emptyList<Programme>()
+                (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    val start = o.optString("start_timestamp").toLongOrNull() ?: return@mapNotNull null
+                    val end = o.optString("stop_timestamp").toLongOrNull() ?: return@mapNotNull null
+                    Programme(
+                        title = b64(o.optString("title")).ifBlank { "Untitled" },
+                        description = b64(o.optString("description")),
+                        startMs = start * 1000,
+                        endMs = end * 1000,
+                        hasArchive = o.optString("has_archive") == "1" || o.optInt("has_archive", 0) == 1,
+                    )
+                }.sortedBy { it.startMs }.distinctBy { it.startMs }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    // ---------- Movies ----------
+
+    suspend fun vodCategories(): List<Category> = categoriesFor("get_vod_categories")
+    suspend fun seriesCategories(): List<Category> = categoriesFor("get_series_categories")
+
+    private suspend fun categoriesFor(action: String): List<Category> = withContext(Dispatchers.IO) {
+        call(apiUrl(action)) { resp ->
+            val out = mutableListOf<Category>()
+            readArray(resp) { obj ->
+                val id = obj["category_id"] ?: return@readArray
+                out += Category(id, obj["category_name"]?.trim().orEmpty().ifEmpty { "Other" })
+            }
+            out.distinctBy { it.id }
+        }
+    }
+
+    suspend fun vodStreams(): List<VodItem> = withContext(Dispatchers.IO) {
+        call(apiUrl("get_vod_streams")) { resp ->
+            val out = ArrayList<VodItem>(4096)
+            readArray(resp) { obj ->
+                val id = obj["stream_id"]?.toDoubleOrNull()?.toInt() ?: return@readArray
+                out += VodItem(
+                    id = id,
+                    name = obj["name"]?.trim().orEmpty().ifEmpty { "Movie $id" },
+                    poster = obj["stream_icon"]?.takeIf { it.startsWith("http") },
+                    rating = obj["rating"]?.takeIf { it.isNotBlank() && it != "0" },
+                    categoryId = obj["category_id"],
+                    ext = obj["container_extension"]?.takeIf { it.isNotBlank() } ?: "mp4",
+                    added = obj["added"]?.toLongOrNull() ?: 0L,
+                )
+            }
+            out.distinctBy { it.id }
+        }
+    }
+
+    suspend fun vodInfo(id: Int): VodInfo? = withContext(Dispatchers.IO) {
+        runCatching {
+            call(apiUrl("get_vod_info", mapOf("vod_id" to id.toString()))) { resp ->
+                val info = JSONObject(resp.body?.string().orEmpty()).optJSONObject("info")
+                    ?: return@call null
+                VodInfo(
+                    plot = info.optString("plot").ifBlank { info.optString("description") },
+                    durationSecs = info.optString("duration_secs").toIntOrNull() ?: 0,
+                    year = info.optString("releasedate").take(4).takeIf { it.length == 4 },
+                    genre = info.optString("genre").takeIf { it.isNotBlank() },
+                    backdrop = firstUrl(info.opt("backdrop_path")),
+                )
+            }
+        }.getOrNull()
+    }
+
+    // ---------- Series ----------
+
+    suspend fun seriesList(): List<SeriesItem> = withContext(Dispatchers.IO) {
+        call(apiUrl("get_series")) { resp ->
+            val out = ArrayList<SeriesItem>(2048)
+            readArray(resp) { obj ->
+                val id = obj["series_id"]?.toDoubleOrNull()?.toInt() ?: return@readArray
+                out += SeriesItem(
+                    id = id,
+                    name = obj["name"]?.trim().orEmpty().ifEmpty { "Series $id" },
+                    cover = obj["cover"]?.takeIf { it.startsWith("http") },
+                    plot = obj["plot"].orEmpty(),
+                    rating = obj["rating"]?.takeIf { it.isNotBlank() && it != "0" },
+                    categoryId = obj["category_id"],
+                    year = (obj["releaseDate"] ?: obj["release_date"])?.take(4)?.takeIf { it.length == 4 },
+                )
+            }
+            out.distinctBy { it.id }
+        }
+    }
+
+    suspend fun seriesInfo(id: Int): SeriesInfo? = withContext(Dispatchers.IO) {
+        runCatching {
+            call(apiUrl("get_series_info", mapOf("series_id" to id.toString()))) { resp ->
+                val root = JSONObject(resp.body?.string().orEmpty())
+                val info = root.optJSONObject("info")
+                val seasons = sortedMapOf<Int, MutableList<Episode>>()
+                fun addEpisode(o: JSONObject, fallbackSeason: Int) {
+                    val epId = o.optString("id").toIntOrNull() ?: return
+                    val season = o.optString("season").toIntOrNull() ?: fallbackSeason
+                    val epInfo = o.optJSONObject("info")
+                    seasons.getOrPut(season) { mutableListOf() } += Episode(
+                        id = epId,
+                        season = season,
+                        number = o.optString("episode_num").toIntOrNull() ?: 0,
+                        title = o.optString("title").ifBlank { "Episode" },
+                        ext = o.optString("container_extension").ifBlank { "mp4" },
+                        plot = epInfo?.optString("plot").orEmpty(),
+                        image = epInfo?.optString("movie_image")?.takeIf { it.startsWith("http") },
+                        durationSecs = epInfo?.optString("duration_secs")?.toIntOrNull() ?: 0,
+                    )
+                }
+                when (val eps = root.opt("episodes")) {
+                    is JSONObject -> eps.keys().forEach { key ->
+                        val arr = eps.optJSONArray(key) ?: return@forEach
+                        for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { addEpisode(it, key.toIntOrNull() ?: 1) }
+                    }
+                    is org.json.JSONArray -> for (i in 0 until eps.length()) {
+                        val inner = eps.optJSONArray(i)
+                        if (inner != null) {
+                            for (j in 0 until inner.length()) inner.optJSONObject(j)?.let { addEpisode(it, i + 1) }
+                        } else {
+                            eps.optJSONObject(i)?.let { addEpisode(it, 1) }
+                        }
+                    }
+                }
+                SeriesInfo(
+                    plot = info?.optString("plot").orEmpty(),
+                    backdrop = firstUrl(info?.opt("backdrop_path")),
+                    seasons = seasons.mapValues { (_, v) -> v.sortedBy { it.number } },
+                )
+            }
+        }.getOrNull()
+    }
+
+    private fun firstUrl(v: Any?): String? = when (v) {
+        is org.json.JSONArray -> (0 until v.length()).map { v.optString(it) }.firstOrNull { it.startsWith("http") }
+        is String -> v.takeIf { it.startsWith("http") }
+        else -> null
+    }
+
+    // ---------- Playback links ----------
+
+    fun movieUrl(item: VodItem): String = mediaUrl("movie", "${item.id}.${item.ext}")
+    fun episodeUrl(ep: Episode): String = mediaUrl("series", "${ep.id}.${ep.ext}")
+
+    /**
+     * Catch-up / rewind link: plays [durationMin] minutes of a channel's
+     * recording starting at [startMs]. Times are in the server's time zone.
+     */
+    fun timeshiftUrl(streamId: Int, startMs: Long, durationMin: Int): String {
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd:HH-mm", java.util.Locale.US)
+        serverTimezone?.let { tz -> runCatching { fmt.timeZone = java.util.TimeZone.getTimeZone(tz) } }
+        return baseUrl.newBuilder()
+            .addPathSegment("timeshift")
+            .addPathSegment(creds.username)
+            .addPathSegment(creds.password)
+            .addPathSegment(durationMin.coerceAtLeast(1).toString())
+            .addPathSegment(fmt.format(java.util.Date(startMs)))
+            .addPathSegment("$streamId.ts")
+            .build()
+            .toString()
+    }
+
+    private fun mediaUrl(kind: String, file: String): String =
+        baseUrl.newBuilder()
+            .addPathSegment(kind)
+            .addPathSegment(creds.username)
+            .addPathSegment(creds.password)
+            .addPathSegment(file)
+            .build()
+            .toString()
 
     fun streamUrl(streamId: Int): String =
         baseUrl.newBuilder()

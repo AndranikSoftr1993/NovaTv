@@ -57,6 +57,23 @@ class SecureStore(context: Context) {
         prefs.edit().putString(K_FAVS, encrypt(ids.joinToString(","))).apply()
     }
 
+    // ---------- Generic encrypted values (profiles and per-profile data) ----------
+
+    fun getSecret(key: String): String? = decrypt(prefs.getString("x_$key", null))
+
+    fun putSecret(key: String, value: String) {
+        prefs.edit().putString("x_$key", encrypt(value)).apply()
+    }
+
+    fun removeSecret(key: String) {
+        prefs.edit().remove("x_$key").apply()
+    }
+
+    /** Remembered profile ("Remember on this TV"), or null to ask every time. */
+    var rememberedProfile: Int?
+        get() = prefs.getInt(K_REMEMBER, -1).takeIf { it >= 0 }
+        set(v) { prefs.edit().apply { if (v == null) remove(K_REMEMBER) else putInt(K_REMEMBER, v) }.apply() }
+
     // ---------- Recently watched (stream ids, newest first) ----------
 
     fun loadRecents(): List<Int> {
@@ -185,6 +202,7 @@ class SecureStore(context: Context) {
         private const val K_CLEARTEXT = "c"
         private const val K_FAVS = "f"
         private const val K_RECENTS = "r"
+        private const val K_REMEMBER = "rp"
         private const val K_PIN_HASH = "ph"
         private const val K_PIN_SALT = "ps"
         private const val K_PIN_FAILS = "pf"
