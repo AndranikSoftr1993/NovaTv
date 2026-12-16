@@ -18,6 +18,11 @@ Xtream Codes only.
   quality, audio language and subtitles, channel list, favorite / My list.
 - **Auto-switch:** if a channel freezes, the app switches to another entry in your playlist that carries
   the same channel ("now playing stream 2 of 4").
+- **Stream quality:** the player shows resolution, frame rate, video codec/HDR and audio format/channels as badges;
+  "Stream info" adds bitrates, sample rate, dropped frames and a simple Picture/Sound rating. Channels you've
+  watched show their last-seen quality in the lists.
+- **Layouts:** Classic (icon menu + list + preview), Cinema (top menu + big tiles), Compact (labelled menu + dense list).
+- **Themes:** 6 ready-made themes, 8 accent colors and 5 background tones, saved per profile.
 - **Profiles:** up to 6, each with its own favorites, history, list and progress. Kids profiles only show
   children's categories, and leaving a kids profile needs the PIN when one is set.
 
