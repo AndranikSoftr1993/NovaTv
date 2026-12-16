@@ -66,6 +66,10 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
+import java.util.concurrent.atomic.AtomicLong
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -148,8 +152,20 @@ fun PlayerScreen(state: AppState) {
 
     fun toast(text: String, sticky: Boolean = false) { message = text; messageSticky = sticky }
 
+    // Counts bytes received so the info panel can show the real stream bitrate.
+    val bytesIn = remember { AtomicLong(0) }
+    var stats by remember { mutableStateOf(StreamStats()) }
+    var infoPanel by remember { mutableStateOf(false) }
+
     val player = remember {
-        val dataSource = OkHttpDataSource.Factory(XtreamApi.client)
+        val dataSource = OkHttpDataSource.Factory(XtreamApi.client).setTransferListener(object : TransferListener {
+            override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {}
+            override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {}
+            override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) {
+                bytesIn.addAndGet(bytesTransferred.toLong())
+            }
+            override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {}
+        })
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(dataSource))
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15_000, 50_000, 1_500, 3_000).build())
@@ -299,6 +315,7 @@ fun PlayerScreen(state: AppState) {
     // ---- start / switch source ----
     LaunchedEffect(playing?.streamId, shiftKey, showEpisode?.id) {
         errorCount = 0
+        stats = StreamStats()
         when (pb) {
             is Playback.Movie -> load(api.movieUrl(pb.item), if (shiftKey == 0) pb.startMs else 0)
             is Playback.Show -> {
@@ -369,7 +386,28 @@ fun PlayerScreen(state: AppState) {
     // Clock, position and auto-hide.
     LaunchedEffect(Unit) {
         var tick = 0
+        var lastRendered = -1
+        var lastAt = System.currentTimeMillis()
+        var readySince = 0L
         while (true) {
+            if (tick % 4 == 0) {
+                val t = System.currentTimeMillis()
+                val elapsed = (t - lastAt).coerceAtLeast(1)
+                val counters = player.videoDecoderCounters
+                counters?.ensureUpdated()
+                val rendered = counters?.renderedOutputBufferCount ?: 0
+                val fps = if (lastRendered >= 0 && rendered >= lastRendered) (rendered - lastRendered) * 1000f / elapsed else 0f
+                val net = (bytesIn.getAndSet(0) * 8 / elapsed).toInt()
+                lastRendered = rendered; lastAt = t
+                val prev = stats
+                val measured = if (fps > 1f && prev.fps > 1f && prev.fpsMeasured) prev.fps * 0.6f + fps * 0.4f else fps
+                stats = readStats(player, measured, net)
+                if (player.isPlaying) { if (readySince == 0L) readySince = t } else readySince = 0L
+                val ch = playing
+                if (ch != null && !isVod && shiftStart == null && readySince > 0 && t - readySince > 6_000 && stats.known) {
+                    state.rememberStreamInfo(ch.streamId, stats.shortBadge())
+                }
+            }
             now = System.currentTimeMillis()
             posMs = player.currentPosition.coerceAtLeast(0)
             durMs = player.duration.takeIf { it > 0 } ?: 0
@@ -384,6 +422,7 @@ fun PlayerScreen(state: AppState) {
 
     BackHandler {
         when {
+            infoPanel -> { infoPanel = false }
             menu != null -> { menu = null; showControls() }
             channelPanel -> { channelPanel = false; showControls() }
             controls && !isVod -> hideOverlays()
@@ -503,6 +542,11 @@ fun PlayerScreen(state: AppState) {
                         Text(small, style = Nova.Small.copy(color = Color(0xFFC8C8CC)), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(big, style = Nova.Title.copy(fontSize = 24.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (sub.isNotEmpty()) Text(sub, style = Nova.Small.copy(color = Color(0xFFC8C8CC)), maxLines = 1)
+                        val badges = stats.badges()
+                        if (badges.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { badges.forEach { QualityPill(it) } }
+                        }
                     }
                     Text(fmtTime(now), style = Nova.Title.copy(fontSize = 20.sp))
                 }
@@ -547,6 +591,7 @@ fun PlayerScreen(state: AppState) {
                     if (isLiveList) TvButton("☰  Channels", { channelPanel = true; controls = false }, selected = true)
                     if (pb is Playback.Show) TvButton("Next episode", { if (!nextEpisode()) toast("This is the last episode.") }, selected = true)
                     Spacer(Modifier.weight(1f))
+                    TvButton("ⓘ  Stream info", { infoPanel = !infoPanel }, selected = true)
                     val videoCount = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }.sumOf { it.length }
                     if (videoCount > 1) TvButton("Quality ▾", { menu = Menu.Quality }, selected = true)
                     val audioCount = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.sumOf { it.length }
@@ -569,6 +614,11 @@ fun PlayerScreen(state: AppState) {
                     }
                 }
             }
+        }
+
+        // ---------- stream info panel ----------
+        if (infoPanel) {
+            StreamInfoPanel(stats, Modifier.align(Alignment.TopEnd).padding(top = 24.dp, end = 24.dp))
         }
 
         // ---------- track menu ----------
@@ -701,3 +751,63 @@ fun fmtDur(ms: Long): String {
     val sec = s % 60
     return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, sec) else String.format(Locale.US, "%d:%02d", m, sec)
 }
+
+@Composable
+private fun QualityPill(text: String) {
+    Box(
+        Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0x33FFFFFF))
+            .padding(horizontal = 7.dp, vertical = 2.dp)
+    ) { Text(text, style = Nova.Small.copy(color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)) }
+}
+
+@Composable
+private fun StreamInfoPanel(s: StreamStats, modifier: Modifier) {
+    Column(
+        modifier.width(330.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xE6111114)).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text("Stream info", style = Nova.Title.copy(fontSize = 18.sp))
+        Spacer(Modifier.height(6.dp))
+        InfoHeader("Picture", s.pictureVerdict)
+        InfoLine("Resolution", if (s.height > 0) "${s.width} × ${s.height}  (${s.resolutionName})" else "—")
+        InfoLine("Frame rate", s.fpsLabel?.let { it + if (s.fpsMeasured) "  (measured)" else "" } ?: "—")
+        InfoLine("Codec", listOfNotNull(s.videoCodec, s.hdr).joinToString(" · ").ifEmpty { "—" })
+        if (s.videoKbps > 0) InfoLine("Video bitrate", kbpsLabel(s.videoKbps))
+        InfoLine("Dropped frames", s.dropped.toString())
+        Spacer(Modifier.height(8.dp))
+        InfoHeader("Sound", s.soundVerdict)
+        InfoLine("Format", s.audioCodec ?: "—")
+        InfoLine("Channels", s.channelLabel ?: "—")
+        InfoLine("Sample rate", if (s.sampleRate > 0) "${s.sampleRate / 1000.0} kHz".replace(".0 ", " ") else "—")
+        if (s.audioKbps > 0) InfoLine("Audio bitrate", kbpsLabel(s.audioKbps))
+        Spacer(Modifier.height(8.dp))
+        InfoHeader("Connection", null)
+        InfoLine("Receiving", if (s.networkKbps > 0) kbpsLabel(s.networkKbps) else "—")
+        InfoLine("Buffered", "${s.bufferMs / 1000} s")
+        Spacer(Modifier.height(6.dp))
+        Text("Press Back to close", style = Nova.Small.copy(fontSize = 11.sp))
+    }
+}
+
+@Composable
+private fun InfoHeader(title: String, verdict: String?) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(title, style = Nova.Body.copy(fontWeight = FontWeight.Bold), modifier = Modifier.weight(1f))
+        if (verdict != null) {
+            Box(Modifier.clip(RoundedCornerShape(6.dp)).background(Nova.Accent).padding(horizontal = 7.dp, vertical = 2.dp)) {
+                Text(verdict, style = Nova.Small.copy(color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 11.sp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun InfoLine(label: String, value: String) {
+    Row {
+        Text(label, style = Nova.Small.copy(fontSize = 13.sp), modifier = Modifier.width(120.dp))
+        Text(value, style = Nova.Body.copy(fontSize = 13.sp))
+    }
+}
+
+private fun kbpsLabel(k: Int): String =
+    if (k >= 1000) String.format(Locale.US, "%.1f Mbps", k / 1000f) else "$k kbps"

@@ -47,6 +47,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.focus.FocusRequester as RowFocus
@@ -142,17 +146,40 @@ fun ChannelListSection(state: AppState, grabFocus: Boolean) {
             Spacer(Modifier.height(16.dp))
         }
 
-        // ----- Channel list + preview -----
-        Row(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(0.58f).fillMaxHeight()) {
-                if (visible.isEmpty()) {
-                    Text(
-                        if (favoritesOnly) "No favorites yet.\nHold OK on any channel to add it here."
-                        else "No channels in this category.",
-                        style = Nova.Body.copy(color = Nova.Muted, fontSize = 16.sp),
-                        modifier = Modifier.padding(top = 24.dp, start = 8.dp),
+        // ----- Channel list + preview (Classic, Compact) or tiles (Cinema) -----
+        if (visible.isEmpty()) {
+            Text(
+                if (favoritesOnly) "No favorites yet.\nHold OK on any channel to add it here."
+                else "No channels in this category.",
+                style = Nova.Body.copy(color = Nova.Muted, fontSize = 16.sp),
+                modifier = Modifier.padding(top = 24.dp, start = 8.dp),
+            )
+        } else if (Nova.style == UiStyle.Cinema) {
+            val focusedCh = state.focusedStreamId?.let { byId[it] }
+            if (focusedCh != null) NowLine(state, focusedCh, now)
+            Spacer(Modifier.height(10.dp))
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(168.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+                contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 80.dp),
+            ) {
+                gridItemsIndexed(visible, key = { _, c -> c.streamId }) { index, ch ->
+                    ChannelTile(
+                        channel = ch,
+                        favorite = state.isFavorite(ch.streamId),
+                        badge = state.streamInfo[ch.streamId],
+                        modifier = if (ch.streamId == restoreId) Modifier.focusRequester(restore) else Modifier,
+                        onFocused = { state.focusedStreamId = ch.streamId },
+                        onClick = { state.focusedStreamId = ch.streamId; state.play(visible, index) },
+                        onLongPress = { state.toggleFavorite(ch.streamId) },
                     )
-                } else {
+                }
+            }
+        } else {
+            val compact = Nova.style == UiStyle.Compact
+            Row(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(if (compact) 0.66f else 0.58f).fillMaxHeight()) {
                     LazyColumn(
                         state = listState,
                         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -166,24 +193,93 @@ fun ChannelListSection(state: AppState, grabFocus: Boolean) {
                                 onFocused = { state.focusedStreamId = ch.streamId },
                                 onClick = { state.focusedStreamId = ch.streamId; state.play(visible, index) },
                                 onLongPress = { state.toggleFavorite(ch.streamId) },
+                                badge = state.streamInfo[ch.streamId],
                             )
                         }
                     }
                 }
-            }
-            Spacer(Modifier.width(28.dp))
-            Box(Modifier.weight(0.42f).fillMaxHeight()) {
-                val focused = state.focusedStreamId?.let { byId[it] }
-                if (focused != null) PreviewPanel(state, focused, now)
+                Spacer(Modifier.width(28.dp))
+                Box(Modifier.weight(if (compact) 0.34f else 0.42f).fillMaxHeight()) {
+                    val focused = state.focusedStreamId?.let { byId[it] }
+                    if (focused != null) PreviewPanel(state, focused, now)
+                }
             }
         }
     }
 }
 
+/** One line above the tiles: what's on the focused channel now. */
+@Composable
+private fun NowLine(state: AppState, channel: Channel, now: Long) {
+    var epg by remember(channel.streamId) { mutableStateOf<List<Programme>?>(null) }
+    LaunchedEffect(channel.streamId) { delay(300); epg = state.epg(channel.streamId) }
+    val current = epg?.firstOrNull { it.startMs <= now && it.endMs > now }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(channel.name, style = Nova.Body.copy(fontWeight = FontWeight.Bold, fontSize = 16.sp))
+        Text(
+            "   " + (current?.let { "${fmtTime(it.startMs)}–${fmtTime(it.endMs)}  ${it.title}" } ?: if (epg == null) "" else "No guide from your provider"),
+            style = Nova.Body.copy(color = Color(0xFFC8C8CC)), maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        state.streamInfo[channel.streamId]?.let { Text("   $it", style = Nova.Small) }
+    }
+}
+
 /**
- * One channel line. OK = watch, hold OK (or Menu) = add/remove favorite.
- * Key handling is done by hand so a long press doesn't also start playback.
+ * Remote + touch handling shared by channel rows and tiles:
+ * OK = watch, hold OK (or Menu) = add/remove favorite. Done by hand so a long
+ * press doesn't also start playback.
  */
+@Composable
+fun Modifier.okPress(
+    key: Any,
+    onFocusChange: (Boolean) -> Unit,
+    onClick: () -> Unit,
+    onLongPress: () -> Unit,
+): Modifier {
+    val focus = remember { RowFocus() }
+    val tap by rememberUpdatedState(onClick)
+    val hold by rememberUpdatedState(onLongPress)
+    // [0] = OK went down here, [1] = the press already became a long press
+    val press = remember { BooleanArray(2) }
+    return this
+        .onFocusChanged {
+            onFocusChange(it.isFocused)
+            if (!it.isFocused) { press[0] = false; press[1] = false }
+        }
+        .onPreviewKeyEvent { e ->
+            val native = e.nativeKeyEvent
+            when (native.keyCode) {
+                AndroidKey.KEYCODE_DPAD_CENTER, AndroidKey.KEYCODE_ENTER, AndroidKey.KEYCODE_NUMPAD_ENTER -> {
+                    when (e.type) {
+                        KeyEventType.KeyDown -> {
+                            if (native.repeatCount == 0) { press[0] = true; press[1] = false }
+                            else if (!press[1] && press[0]) { press[1] = true; hold() }
+                        }
+                        KeyEventType.KeyUp -> {
+                            if (press[0] && !press[1]) tap()
+                            press[0] = false; press[1] = false
+                        }
+                    }
+                    true
+                }
+                AndroidKey.KEYCODE_MENU, AndroidKey.KEYCODE_BOOKMARK -> {
+                    if (e.type == KeyEventType.KeyUp) hold()
+                    true
+                }
+                else -> false
+            }
+        }
+        .focusRequester(focus)
+        .focusable()
+        .pointerInput(key) {
+            detectTapGestures(
+                onTap = { runCatching { focus.requestFocus() }; tap() },
+                onLongPress = { runCatching { focus.requestFocus() }; hold() },
+            )
+        }
+}
+
+/** One channel line in the Classic and Compact layouts. */
 @Composable
 fun ChannelRow(
     channel: Channel,
@@ -192,80 +288,50 @@ fun ChannelRow(
     onFocused: () -> Unit,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
+    badge: String? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val rowFocus = remember { RowFocus() }
-    val tap by rememberUpdatedState(onClick)
-    val hold by rememberUpdatedState(onLongPress)
-    // [0] = OK went down on this row, [1] = the press already became a long press
-    val press = remember { BooleanArray(2) }
+    val compact = Nova.style == UiStyle.Compact
+    val scale = focusScale(focused, 1.02f)
 
     Row(
         modifier
             .fillMaxWidth()
-            .height(52.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .height(if (compact) 42.dp else 54.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(RoundedCornerShape(Nova.Radius))
             .background(if (focused) Nova.FocusBg else Color.Transparent)
-            .onFocusChanged {
-                focused = it.isFocused
-                if (it.isFocused) onFocused() else { press[0] = false; press[1] = false }
-            }
-            .onPreviewKeyEvent { e ->
-                val native = e.nativeKeyEvent
-                when (native.keyCode) {
-                    AndroidKey.KEYCODE_DPAD_CENTER, AndroidKey.KEYCODE_ENTER, AndroidKey.KEYCODE_NUMPAD_ENTER -> {
-                        when (e.type) {
-                            KeyEventType.KeyDown -> {
-                                if (native.repeatCount == 0) { press[0] = true; press[1] = false }
-                                else if (!press[1] && press[0] && (native.repeatCount >= 1 || native.isLongPress)) {
-                                    press[1] = true; onLongPress()
-                                }
-                            }
-                            KeyEventType.KeyUp -> {
-                                if (press[0] && !press[1]) onClick()
-                                press[0] = false; press[1] = false
-                            }
-                        }
-                        true
-                    }
-                    AndroidKey.KEYCODE_MENU, AndroidKey.KEYCODE_BOOKMARK -> {
-                        if (e.type == KeyEventType.KeyUp) onLongPress()
-                        true
-                    }
-                    else -> false
-                }
-            }
-            .focusRequester(rowFocus)
-            .focusable()
-            // Touch screens (phones, tablets): tap = watch, long press = favorite.
-            .pointerInput(channel.streamId) {
-                detectTapGestures(
-                    onTap = { runCatching { rowFocus.requestFocus() }; tap() },
-                    onLongPress = { runCatching { rowFocus.requestFocus() }; hold() },
-                )
-            }
+            .okPress(channel.streamId, { f -> focused = f; if (f) onFocused() }, onClick, onLongPress)
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             channel.number.toString(),
             style = Nova.Small.copy(color = if (focused) Color(0xFF555555) else Nova.Dim, fontSize = 13.sp),
-            modifier = Modifier.width(44.dp),
+            modifier = Modifier.width(if (compact) 38.dp else 44.dp),
             maxLines = 1,
         )
-        Logo(channel, Modifier.size(width = 60.dp, height = 38.dp))
+        Logo(channel, if (compact) Modifier.size(width = 46.dp, height = 30.dp) else Modifier.size(width = 60.dp, height = 38.dp))
         Spacer(Modifier.width(14.dp))
-        Text(
-            channel.name,
-            style = Nova.Body.copy(
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = if (focused) Nova.FocusText else Nova.Text,
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                channel.name,
+                style = Nova.Body.copy(
+                    fontSize = if (compact) 14.sp else 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (focused) Nova.FocusText else Nova.Text,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (badge != null && badge.isNotEmpty() && !compact) {
+                Text(badge, style = Nova.Small.copy(fontSize = 11.sp, color = if (focused) Color(0xFF555555) else Nova.Dim), maxLines = 1)
+            }
+        }
+        if (badge != null && badge.isNotEmpty() && compact) {
+            Text(badge, style = Nova.Small.copy(fontSize = 11.sp, color = if (focused) Color(0xFF555555) else Nova.Dim), maxLines = 1)
+            Spacer(Modifier.width(8.dp))
+        }
         if (favorite) Text("★", style = Nova.Body.copy(color = Nova.Star, fontSize = 16.sp))
         if (focused) {
             Spacer(Modifier.width(10.dp))
@@ -274,6 +340,55 @@ fun ChannelRow(
                     .padding(horizontal = 10.dp, vertical = 5.dp)
             ) { Text("Watch ▶", style = Nova.Small.copy(color = Color.White, fontWeight = FontWeight.SemiBold)) }
         }
+    }
+}
+
+/** A big channel card for the Cinema layout. */
+@Composable
+fun ChannelTile(
+    channel: Channel,
+    favorite: Boolean,
+    badge: String?,
+    modifier: Modifier,
+    onFocused: () -> Unit,
+    onClick: () -> Unit,
+    onLongPress: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val scale = focusScale(focused, 1.07f)
+    Column(modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(Nova.Radius))
+                .background(if (focused) Color.White else Nova.Surface2)
+                .okPress(channel.streamId, { f -> focused = f; if (f) onFocused() }, onClick, onLongPress)
+                .padding(if (focused) 3.dp else 0.dp),
+        ) {
+            Logo(channel, Modifier.fillMaxSize(), big = false)
+            Text(
+                channel.number.toString(),
+                style = Nova.Small.copy(fontSize = 11.sp, color = Nova.Muted),
+                modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+            )
+            if (favorite) {
+                Text("★", style = Nova.Small.copy(color = Nova.Star, fontSize = 13.sp), modifier = Modifier.align(Alignment.TopEnd).padding(8.dp))
+            }
+            if (badge != null && badge.isNotEmpty()) {
+                Box(
+                    Modifier.align(Alignment.BottomEnd).padding(6.dp)
+                        .clip(RoundedCornerShape(5.dp)).background(Color(0xCC000000))
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                ) { Text(badge.split(" · ").take(2).joinToString(" · "), style = Nova.Small.copy(fontSize = 10.sp, color = Color.White)) }
+            }
+        }
+        Spacer(Modifier.height(7.dp))
+        Text(
+            channel.name,
+            style = Nova.Body.copy(color = if (focused) Color.White else Color(0xFFC8C8CC), fontWeight = FontWeight.SemiBold),
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -349,6 +464,10 @@ fun PreviewPanel(state: AppState, channel: Channel, now: Long) {
                     }
                 }
             }
+        }
+        state.streamInfo[channel.streamId]?.takeIf { it.isNotEmpty() }?.let {
+            Spacer(Modifier.height(8.dp))
+            Text("Last seen in  $it", style = Nova.Small)
         }
         Spacer(Modifier.height(14.dp))
         Row {

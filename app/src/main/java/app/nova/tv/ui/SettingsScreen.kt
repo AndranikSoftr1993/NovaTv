@@ -32,6 +32,22 @@ import app.nova.tv.AppState
 import app.nova.tv.Screen
 import app.nova.tv.Section
 import app.nova.tv.data.Profile
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import java.text.DateFormat
 import java.util.Date
 
@@ -72,6 +88,42 @@ fun SettingsScreen(state: AppState) {
                     Text(if (kids) "Kids profile: only children's categories are shown." else "Your favorites, history, list and progress are kept per profile.", style = Nova.Small)
                 }
                 TvButton("Switch profile", { switchProfile() }, selected = true)
+            }
+        }
+
+        // ---------- appearance (every profile can pick its own look) ----------
+        item { SectionTitle("Layout") }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                UiStyle.entries.forEach { st ->
+                    LayoutCard(st, Nova.style == st) { Nova.style = st; state.saveTheme() }
+                }
+            }
+        }
+        item { SectionTitle("Theme") }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Themes.presets.forEach { p ->
+                    PresetChip(p, Nova.tone == p.tone && Nova.accent == p.accent) {
+                        Nova.tone = p.tone; Nova.accent = p.accent; state.saveTheme()
+                    }
+                }
+            }
+        }
+        item { SectionTitle("Accent color") }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Themes.accents.forEachIndexed { i, a ->
+                    Swatch(a.color, a.name, Nova.accent == i) { Nova.accent = i; state.saveTheme() }
+                }
+            }
+        }
+        item { SectionTitle("Background") }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Themes.tones.forEachIndexed { i, t ->
+                    ToneChip(t, Nova.tone == i) { Nova.tone = i; state.saveTheme() }
+                }
             }
         }
 
@@ -204,5 +256,128 @@ private fun ProfileEditor(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun LayoutCard(style: UiStyle, selected: Boolean, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val focused by source.collectIsFocusedAsState()
+    val scale = focusScale(focused, 1.05f)
+    Column(
+        Modifier
+            .width(210.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (focused) Color.White else Nova.Surface)
+            .border(2.dp, if (selected && !focused) Nova.Accent else Color.Transparent, RoundedCornerShape(14.dp))
+            .clickable(interactionSource = source, indication = null, onClick = onClick)
+            .padding(12.dp),
+    ) {
+        LayoutSketch(style, focused)
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(style.title, style = Nova.Body.copy(fontWeight = FontWeight.Bold, color = if (focused) Color.Black else Color.White))
+            if (selected) Text("  ✓", style = Nova.Body.copy(color = if (focused) Color.Black else Nova.Accent, fontWeight = FontWeight.Bold))
+        }
+        Text(style.blurb, style = Nova.Small.copy(fontSize = 11.sp, color = if (focused) Color.DarkGray else Nova.Muted), maxLines = 2)
+    }
+}
+
+/** A tiny drawing of each layout so the choice is easy to understand. */
+@Composable
+private fun LayoutSketch(style: UiStyle, focused: Boolean) {
+    val ink = if (focused) Color(0xFF222222) else Color(0xFF3A3A42)
+    val hi = Nova.Accent
+    Canvas(Modifier.fillMaxWidth().height(86.dp).clip(RoundedCornerShape(8.dp)).background(if (focused) Color(0xFFE6E6EA) else Nova.Bg)) {
+        val w = size.width
+        val h = size.height
+        fun r(x: Float, y: Float, ww: Float, hh: Float, c: Color = ink) =
+            drawRoundRect(c, Offset(x * w, y * h), Size(ww * w, hh * h), CornerRadius(3f, 3f))
+        when (style) {
+            UiStyle.Classic -> {
+                for (i in 0..4) r(0.04f, 0.2f + i * 0.13f, 0.05f, 0.08f, if (i == 2) hi else ink)
+                for (i in 0..5) r(0.15f, 0.1f + i * 0.14f, 0.45f, 0.1f, if (i == 1) hi else ink)
+                r(0.66f, 0.1f, 0.3f, 0.35f)
+                r(0.66f, 0.52f, 0.25f, 0.06f); r(0.66f, 0.62f, 0.18f, 0.05f)
+            }
+            UiStyle.Cinema -> {
+                for (i in 0..4) r(0.05f + i * 0.13f, 0.07f, 0.1f, 0.07f, if (i == 2) hi else ink)
+                for (row in 0..1) for (col in 0..3) r(0.05f + col * 0.235f, 0.25f + row * 0.37f, 0.2f, 0.3f, if (row == 0 && col == 1) hi else ink)
+            }
+            UiStyle.Compact -> {
+                r(0.0f, 0.0f, 0.24f, 1f, if (focused) Color(0xFFD0D0D6) else Nova.Surface)
+                for (i in 0..5) r(0.03f, 0.08f + i * 0.13f, 0.17f, 0.07f, if (i == 2) hi else ink)
+                for (i in 0..8) r(0.28f, 0.06f + i * 0.1f, 0.44f, 0.07f, if (i == 3) hi else ink)
+                r(0.76f, 0.06f, 0.2f, 0.25f)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PresetChip(p: Preset, selected: Boolean, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val focused by source.collectIsFocusedAsState()
+    val scale = focusScale(focused, 1.06f)
+    val tone = Themes.tones[p.tone]
+    val accent = Themes.accents[p.accent].color
+    Row(
+        Modifier
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(RoundedCornerShape(50))
+            .background(if (focused) Color.White else tone.surface2)
+            .border(2.dp, if (selected && !focused) accent else Color.Transparent, RoundedCornerShape(50))
+            .clickable(interactionSource = source, indication = null, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(14.dp).clip(CircleShape).background(Brush.linearGradient(listOf(accent, tone.bg))))
+        Spacer(Modifier.width(8.dp))
+        Text(p.name, style = Nova.Body.copy(color = if (focused) Color.Black else Color.White, fontWeight = FontWeight.Medium))
+    }
+}
+
+@Composable
+private fun Swatch(color: Color, name: String, selected: Boolean, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val focused by source.collectIsFocusedAsState()
+    val scale = focusScale(focused, 1.18f)
+    Box(
+        Modifier
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .size(36.dp)
+            .border(3.dp, if (focused) Color.White else if (selected) Color(0x99FFFFFF) else Color.Transparent, CircleShape)
+            .padding(5.dp)
+            .clip(CircleShape)
+            .background(color)
+            .clickable(interactionSource = source, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (selected) Text("✓", style = Nova.Body.copy(color = Color.White, fontWeight = FontWeight.Bold))
+    }
+    if (focused) Text(name, style = Nova.Small.copy(color = Color.White))
+}
+
+@Composable
+private fun ToneChip(t: Tone, selected: Boolean, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val focused by source.collectIsFocusedAsState()
+    val scale = focusScale(focused, 1.06f)
+    Column(
+        Modifier
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .width(110.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (focused) Color.White else Nova.Surface)
+            .border(2.dp, if (selected && !focused) Nova.Accent else Color.Transparent, RoundedCornerShape(12.dp))
+            .clickable(interactionSource = source, indication = null, onClick = onClick)
+            .padding(8.dp),
+    ) {
+        Box(Modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(8.dp)).background(t.bg)) {
+            Box(Modifier.padding(6.dp).fillMaxWidth(0.6f).height(10.dp).clip(RoundedCornerShape(3.dp)).background(t.surface2))
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(t.name, style = Nova.Small.copy(color = if (focused) Color.Black else Color.White, fontWeight = FontWeight.Medium))
     }
 }

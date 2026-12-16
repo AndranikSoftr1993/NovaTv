@@ -59,6 +59,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -82,64 +83,90 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
 
 /**
- * The main app frame: a slim menu on the left (Home, Search, Live TV,
- * Favorites, Settings) and the selected page on the right.
+ * The main app frame. The menu depends on the chosen layout:
+ * Classic = slim icon rail, Compact = rail with labels, Cinema = menu across the top.
  */
 @Composable
 fun MainShell(state: AppState) {
     // Focus jumps into the page only when the shell first appears (app start,
     // or Back from the player). Moving around the menu leaves focus in the menu.
     var grabFocus by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) { state.loadStreamInfo() }
 
     BackHandler(enabled = state.section != Section.Home) {
         grabFocus = false
         state.openSection(Section.Home)
     }
 
-    Row(Modifier.fillMaxSize()) {
-        NavRail(state, state.section) { s ->
-            grabFocus = false
-            state.openSection(s)
+    val items = navItems(state)
+    val select: (Section) -> Unit = { s -> grabFocus = false; state.openSection(s) }
+    val page: @Composable () -> Unit = {
+        when (state.section) {
+            Section.Home -> HomeSection(state, grabFocus)
+            Section.Search -> SearchSection(state, grabFocus)
+            Section.Live, Section.Favorites -> ChannelListSection(state, grabFocus)
+            Section.Guide -> GuideSection(state, grabFocus)
+            Section.Movies -> MoviesSection(state, grabFocus)
+            Section.Settings -> SettingsScreen(state)
         }
-        Box(Modifier.weight(1f).fillMaxHeight()) {
-            when (state.section) {
-                Section.Home -> HomeSection(state, grabFocus)
-                Section.Search -> SearchSection(state, grabFocus)
-                Section.Live, Section.Favorites -> ChannelListSection(state, grabFocus)
-                Section.Guide -> GuideSection(state, grabFocus)
-                Section.Movies -> MoviesSection(state, grabFocus)
-                Section.Settings -> SettingsScreen(state)
-            }
+    }
+
+    if (Nova.style == UiStyle.Cinema) {
+        Column(Modifier.fillMaxSize()) {
+            TopNav(state, items, state.section, select)
+            Box(Modifier.weight(1f).fillMaxWidth().padding(start = 24.dp)) { page() }
+        }
+    } else {
+        Row(Modifier.fillMaxSize()) {
+            NavRail(state, items, state.section, labels = Nova.style == UiStyle.Compact, onSelect = select)
+            Box(Modifier.weight(1f).fillMaxHeight()) { page() }
         }
     }
 }
 
 // ---------------------------------------------------------------- menu
 
+private class NavItem(val section: Section, val label: String, val icon: @Composable (Color, Boolean) -> Unit)
+
+private fun navItems(state: AppState): List<NavItem> = listOf(
+    NavItem(Section.Home, "Home") { tint, sel -> Icon(if (sel) Icons.Filled.Home else Icons.Outlined.Home, null, tint = tint) },
+    NavItem(Section.Search, "Search") { tint, sel -> Icon(if (sel) Icons.Filled.Search else Icons.Outlined.Search, null, tint = tint) },
+    NavItem(Section.Live, "Live TV") { tint, _ -> TvGlyph(tint) },
+    NavItem(Section.Guide, "TV guide") { tint, _ -> GuideGlyph(tint) },
+    NavItem(Section.Movies, "Movies & Series") { tint, _ -> FilmGlyph(tint) },
+    NavItem(Section.Favorites, "Favorites") { tint, _ -> Icon(Icons.Filled.Star, null, tint = tint) },
+)
+
 @Composable
-private fun NavRail(state: AppState, current: Section, onSelect: (Section) -> Unit) {
+private fun NavRail(state: AppState, items: List<NavItem>, current: Section, labels: Boolean, onSelect: (Section) -> Unit) {
     Column(
-        Modifier.width(72.dp).fillMaxHeight().padding(vertical = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+        Modifier
+            .width(if (labels) 196.dp else 72.dp)
+            .fillMaxHeight()
+            .background(if (labels) Nova.Surface else Color.Transparent)
+            .padding(vertical = 28.dp, horizontal = if (labels) 12.dp else 0.dp),
+        horizontalAlignment = if (labels) Alignment.Start else Alignment.CenterHorizontally,
     ) {
-        Spacer(Modifier.weight(1f))
-        RailItem(current == Section.Home, { onSelect(Section.Home) }) { tint, sel ->
-            Icon(if (sel) Icons.Filled.Home else Icons.Outlined.Home, "Home", tint = tint)
+        if (labels) {
+            Text("Nova", style = Nova.Title.copy(fontSize = 22.sp, fontWeight = FontWeight.ExtraBold), modifier = Modifier.padding(start = 10.dp))
+            Spacer(Modifier.height(22.dp))
+        } else {
+            Spacer(Modifier.weight(1f))
         }
-        RailItem(current == Section.Search, { onSelect(Section.Search) }) { tint, sel ->
-            Icon(if (sel) Icons.Filled.Search else Icons.Outlined.Search, "Search", tint = tint)
-        }
-        Box(Modifier.padding(vertical = 8.dp).width(22.dp).height(1.dp).background(Nova.Line))
-        RailItem(current == Section.Live, { onSelect(Section.Live) }) { tint, _ -> TvGlyph(tint) }
-        RailItem(current == Section.Guide, { onSelect(Section.Guide) }) { tint, _ -> GuideGlyph(tint) }
-        RailItem(current == Section.Movies, { onSelect(Section.Movies) }) { tint, _ -> FilmGlyph(tint) }
-        RailItem(current == Section.Favorites, { onSelect(Section.Favorites) }) { tint, _ ->
-            Icon(Icons.Filled.Star, "Favorites", tint = tint)
+        items.forEachIndexed { i, item ->
+            if (i == 2) {
+                Box(
+                    Modifier.padding(vertical = 8.dp, horizontal = if (labels) 10.dp else 0.dp)
+                        .width(if (labels) 150.dp else 22.dp).height(1.dp).background(Nova.Line)
+                )
+            }
+            RailItem(current == item.section, item.label, labels, { onSelect(item.section) }, icon = item.icon)
         }
         Spacer(Modifier.weight(1.4f))
         val p = state.profile
-        RailItem(current == Section.Settings, { onSelect(Section.Settings) }, circle = true) { tint, sel ->
-            if (p != null && !sel) Avatar(p, 30.dp) else Icon(if (sel) Icons.Filled.Person else Icons.Outlined.Person, "Settings", tint = tint)
+        RailItem(current == Section.Settings, p?.name ?: "Settings", labels, { onSelect(Section.Settings) }, circle = !labels) { tint, sel ->
+            if (p != null && !sel) Avatar(p, if (labels) 24.dp else 30.dp)
+            else Icon(if (sel) Icons.Filled.Person else Icons.Outlined.Person, null, tint = tint)
         }
     }
 }
@@ -147,6 +174,8 @@ private fun NavRail(state: AppState, current: Section, onSelect: (Section) -> Un
 @Composable
 private fun RailItem(
     selected: Boolean,
+    label: String,
+    showLabel: Boolean,
     onClick: () -> Unit,
     circle: Boolean = false,
     icon: @Composable (tint: Color, selected: Boolean) -> Unit,
@@ -158,22 +187,123 @@ private fun RailItem(
         selected -> Color.White
         else -> Nova.Dim
     }
-    Box(
-        Modifier
-            .padding(vertical = 4.dp)
-            .size(42.dp)
-            .clip(CircleShape)
-            .background(
-                when {
-                    focused -> Color.White
-                    circle -> Nova.Surface2
-                    else -> Color.Transparent
-                }
+    val scale = focusScale(focused, 1.08f)
+    if (showLabel) {
+        Row(
+            Modifier
+                .padding(vertical = 2.dp)
+                .fillMaxWidth()
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    when {
+                        focused -> Color.White
+                        selected -> Nova.Surface2
+                        else -> Color.Transparent
+                    }
+                )
+                .clickable(interactionSource = source, indication = null, onClick = onClick)
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) { icon(tint, selected) }
+            Spacer(Modifier.width(12.dp))
+            Text(
+                label,
+                style = Nova.Body.copy(
+                    color = if (focused) Color.Black else if (selected) Color.White else Nova.Muted,
+                    fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Normal,
+                ),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-            .clickable(interactionSource = source, indication = null, onClick = onClick),
-        contentAlignment = Alignment.Center,
+            if (selected && !focused) {
+                Spacer(Modifier.weight(1f))
+                Box(Modifier.size(6.dp).clip(CircleShape).background(Nova.Accent))
+            }
+        }
+    } else {
+        Box(
+            Modifier
+                .padding(vertical = 4.dp)
+                .size(42.dp)
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .clip(CircleShape)
+                .background(
+                    when {
+                        focused -> Color.White
+                        circle -> Nova.Surface2
+                        else -> Color.Transparent
+                    }
+                )
+                .clickable(interactionSource = source, indication = null, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) { icon(tint, selected) }
+            if (selected && !focused && !circle) {
+                Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp).size(4.dp).clip(CircleShape).background(Nova.Accent))
+            }
+        }
+    }
+}
+
+/** Cinema layout: the menu runs across the top. */
+@Composable
+private fun TopNav(state: AppState, items: List<NavItem>, current: Section, onSelect: (Section) -> Unit) {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(15_000) } }
+    Row(
+        Modifier.fillMaxWidth().padding(start = 40.dp, end = 40.dp, top = 22.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) { icon(tint, selected) }
+        Text("Nova", style = Nova.Title.copy(fontSize = 24.sp, fontWeight = FontWeight.ExtraBold))
+        Box(Modifier.padding(start = 3.dp).size(7.dp).clip(CircleShape).background(Nova.Accent))
+        Spacer(Modifier.width(28.dp))
+        items.forEach { item ->
+            TopNavItem(item.label, current == item.section) { onSelect(item.section) }
+        }
+        Spacer(Modifier.weight(1f))
+        Text(fmtTime(now), style = Nova.Body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium))
+        Spacer(Modifier.width(14.dp))
+        val p = state.profile
+        val source = remember { MutableInteractionSource() }
+        val focused by source.collectIsFocusedAsState()
+        Box(
+            Modifier
+                .graphicsLayer { val sc = if (focused) 1.12f else 1f; scaleX = sc; scaleY = sc }
+                .clickable(interactionSource = source, indication = null) { onSelect(Section.Settings) },
+        ) {
+            if (p != null) Avatar(p, 38.dp, focused) else Icon(Icons.Filled.Person, "Settings", tint = Color.White)
+        }
+    }
+}
+
+@Composable
+private fun TopNavItem(label: String, selected: Boolean, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val focused by source.collectIsFocusedAsState()
+    val scale = focusScale(focused, 1.08f)
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .clip(RoundedCornerShape(50))
+                .background(if (focused) Color.White else Color.Transparent)
+                .clickable(interactionSource = source, indication = null, onClick = onClick)
+                .padding(horizontal = 14.dp, vertical = 7.dp),
+        ) {
+            Text(
+                label,
+                style = Nova.Body.copy(
+                    fontSize = 15.sp,
+                    color = if (focused) Color.Black else if (selected) Color.White else Nova.Muted,
+                    fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+            )
+        }
+        Box(
+            Modifier.padding(top = 3.dp).width(18.dp).height(3.dp).clip(RoundedCornerShape(2.dp))
+                .background(if (selected) Nova.Accent else Color.Transparent)
+        )
     }
 }
 
@@ -333,10 +463,10 @@ private fun Hero(
     Box(
         Modifier
             .fillMaxWidth()
-            .height(300.dp)
+            .height(if (Nova.style == UiStyle.Cinema) 340.dp else 300.dp)
             .background(
                 Brush.radialGradient(
-                    colors = listOf(Color(0xFF4A1518), Color(0xFF1C0A0C), Color.Black),
+                    colors = listOf(Nova.Hero, androidx.compose.ui.graphics.lerp(Nova.Bg, Nova.Hero, 0.4f), Nova.Bg),
                     center = Offset(1400f, 0f),
                     radius = 1300f,
                 )

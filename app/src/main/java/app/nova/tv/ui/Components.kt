@@ -13,6 +13,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -22,24 +24,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-
-object Nova {
-    val Bg = Color(0xFF000000)
-    val Surface = Color(0xFF141416)
-    val Surface2 = Color(0xFF1F1F23)
-    val Line = Color(0xFF2C2C31)
-    val Text = Color(0xFFFFFFFF)
-    val Muted = Color(0xFF8E8E95)
-    val Dim = Color(0xFF5E5E66)
-    val Accent = Color(0xFFE5484D)
-    val Star = Color(0xFFFFC53D)
-    val FocusBg = Color(0xFFFFFFFF)
-    val FocusText = Color(0xFF000000)
-
-    val Title = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Text)
-    val Body = TextStyle(fontSize = 14.sp, color = Text)
-    val Small = TextStyle(fontSize = 12.sp, color = Muted)
-}
 
 /** A pill button that turns white when the remote focuses it. */
 @Composable
@@ -63,8 +47,10 @@ fun TvButton(
         danger -> Nova.Accent
         else -> Nova.Muted
     }
+    val scale by animateFloatAsState(if (focused) 1.06f else 1f, label = "btn")
     Box(
         modifier
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(RoundedCornerShape(50))
             .background(bg)
             .border(1.dp, if (focused || selected) Color.Transparent else Nova.Line, RoundedCornerShape(50))
@@ -88,4 +74,11 @@ fun KeyHint(key: String, label: String) {
         Text("  $label", style = Nova.Small)
         Box(Modifier.size(14.dp))
     }
+}
+
+/** Focus "lift": a small, animated zoom used on cards and rows. */
+@Composable
+fun focusScale(focused: Boolean, amount: Float = 1.05f): Float {
+    val s by animateFloatAsState(if (focused) amount else 1f, label = "lift")
+    return s
 }

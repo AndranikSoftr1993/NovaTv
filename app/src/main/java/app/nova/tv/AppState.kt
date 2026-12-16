@@ -17,6 +17,7 @@ import app.nova.tv.data.SeriesItem
 import app.nova.tv.data.VodItem
 import app.nova.tv.data.XtreamApi
 import app.nova.tv.data.XtreamException
+import app.nova.tv.ui.Nova
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -101,6 +102,7 @@ class AppState(val store: SecureStore) {
     fun start() {
         val creds = store.loadCredentials()
         if (creds == null) { screen = Screen.Login; return }
+        Nova.decode(store.getSecret("theme_last"))
         api = runCatching { XtreamApi(creds) }.getOrNull()
         if (api == null) { screen = Screen.Login; return }
         loadProfiles()
@@ -216,6 +218,7 @@ class AppState(val store: SecureStore) {
                 }
             }
         }
+        Nova.decode(store.getSecret("theme_${p.id}") ?: store.getSecret("theme_last"))
         section = Section.Home; detail = null; categoryId = null; mediaCategoryId = null
         focusedStreamId = null; searchQuery = ""
         applyProfileFilter()
@@ -286,6 +289,35 @@ class AppState(val store: SecureStore) {
         recents.add(0, id)
         while (recents.size > 12) recents.removeAt(recents.lastIndex)
         store.putSecret("rec_${pid()}", recents.joinToString(","))
+    }
+
+    /** Saves the current colors and layout for this profile. */
+    fun saveTheme() {
+        store.putSecret("theme_${pid()}", Nova.encode())
+        store.putSecret("theme_last", Nova.encode())
+    }
+
+    // ---------- stream quality seen per channel (shown as badges in lists) ----------
+    val streamInfo = mutableStateMapOf<Int, String>()
+    private var streamInfoLoaded = false
+
+    fun loadStreamInfo() {
+        if (streamInfoLoaded) return
+        streamInfoLoaded = true
+        store.getSecret("streaminfo")?.let { raw ->
+            runCatching {
+                val o = JSONObject(raw)
+                o.keys().forEach { k -> k.toIntOrNull()?.let { streamInfo[it] = o.getString(k) } }
+            }
+        }
+    }
+
+    fun rememberStreamInfo(streamId: Int, badge: String) {
+        if (streamInfo[streamId] == badge) return
+        streamInfo[streamId] = badge
+        val o = JSONObject()
+        streamInfo.entries.toList().takeLast(3000).forEach { (k, v) -> o.put(k.toString(), v) }
+        store.putSecret("streaminfo", o.toString())
     }
 
     fun inMyList(key: String) = key in myList
@@ -398,6 +430,7 @@ class AppState(val store: SecureStore) {
         profiles.clear(); profile = null
         favorites.clear(); recents.clear(); myList.clear(); progress.clear()
         epgCache.clear(); fullEpgCache.clear(); altIndex = null
+        streamInfo.clear(); streamInfoLoaded = false
         section = Section.Home; searchQuery = ""; detail = null; playback = null
         tab = Tab.All; categoryId = null; focusedStreamId = null
         screen = Screen.Login
