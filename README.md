@@ -21,7 +21,17 @@ Xtream Codes only.
 - **Stream quality:** the player shows resolution, frame rate, video codec/HDR and audio format/channels as badges;
   "Stream info" adds bitrates, sample rate, dropped frames and a simple Picture/Sound rating. Channels you've
   watched show their last-seen quality in the lists.
-- **Layouts:** Classic (icon menu + list + preview), Cinema (top menu + big tiles), Compact (labelled menu + dense list).
+- **Layouts:** Classic (icon menu + list + preview), Cinema (top menu + big tiles), Compact (labelled menu + dense list),
+  plus two with their own features:
+  - **Theater:** top bar with search, welcome banner with "Refresh data", popular movies/shows rows, category sidebar
+    with counts beside channel cards, sort (default / A–Z / number), A–Z jump bar, colored remote keys
+    (red = favorite, green = catch-up guide, yellow = sort, CH = page), and a player with the channel list docked
+    beside the video (filter box, full-screen toggle).
+  - **Live & Media:** sidebar that switches between Live and Media; your own channel lists ("+ New list", hold OK
+    on a channel to add it); channel list with what's on and time left, where the focused channel plays live in a
+    preview; a page per channel (watch full screen, from the start, TV guide); a Media home with Continue watching,
+    Popular, Recently added and two "pick something for me" buttons; series pages with episode cards, watched ticks,
+    time left, like/dislike/love and similar titles.
 - **Themes:** 6 ready-made themes, 8 accent colors and 5 background tones, saved per profile.
 - **Profiles:** up to 6, each with its own favorites, history, list and progress. Kids profiles only show
   children's categories, and leaving a kids profile needs the PIN when one is set.
