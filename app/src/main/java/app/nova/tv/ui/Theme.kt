@@ -16,6 +16,8 @@ enum class UiStyle(val title: String, val blurb: String) {
     Classic("Classic", "Side menu, channel list with a preview on the right."),
     Cinema("Cinema", "Menu across the top, big channel tiles and artwork."),
     Compact("Compact", "Side menu with labels, dense list that fits more channels."),
+    Theater("Theater", "Top bar with search, category sidebar, channel cards, docked player."),
+    Studio("Live & Media", "Live and Media modes, your own lists, live previews, full guide."),
 }
 
 class Tone(val name: String, val bg: Color, val surface: Color, val surface2: Color, val line: Color)

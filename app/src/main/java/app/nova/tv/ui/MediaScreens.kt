@@ -71,7 +71,8 @@ fun MoviesSection(state: AppState, grabFocus: Boolean) {
         BackHandler { state.detail = null }
         when (detail) {
             is Detail.MovieDetail -> MovieDetailPage(state, detail.item)
-            is Detail.SeriesDetail -> SeriesDetailPage(state, detail.item)
+            is Detail.SeriesDetail ->
+                if (Nova.style == UiStyle.Studio) StudioSeriesPage(state, detail.item) else SeriesDetailPage(state, detail.item)
         }
         return
     }
@@ -247,7 +248,7 @@ private fun MovieDetailPage(state: AppState, item: VodItem) {
     var info by remember(item.id) { mutableStateOf<VodInfo?>(null) }
     LaunchedEffect(item.id) { info = state.api?.vodInfo(item.id) }
     val key = "m${item.id}"
-    val saved = state.progress[key]
+    val resume = state.resumeAt(key)
     val playFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { delay(50); runCatching { playFocus.requestFocus() } }
 
@@ -266,15 +267,24 @@ private fun MovieDetailPage(state: AppState, item: VodItem) {
         )
         Spacer(Modifier.height(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (saved != null && saved[0] > 0) {
-                TvButton("▶  Resume from ${fmtDur(saved[0])}", { state.playMovie(item, saved[0]) }, Modifier.focusRequester(playFocus), selected = true)
+            if (resume > 0) {
+                TvButton("▶  Resume from ${fmtDur(resume)}", { state.playMovie(item, resume) }, Modifier.focusRequester(playFocus), selected = true)
                 TvButton("Start over", { state.playMovie(item, 0) }, selected = true)
             } else {
                 TvButton("▶  Play", { state.playMovie(item, 0) }, Modifier.focusRequester(playFocus), selected = true)
             }
             TvButton(if (state.inMyList(key)) "✓  My list" else "+  My list", { state.toggleMyList(key) }, selected = true)
+            LikeButtons(state, key)
         }
     }
+}
+
+/** Thumbs down / thumbs up, saved per profile. */
+@Composable
+fun LikeButtons(state: AppState, key: String) {
+    val v = state.likes[key]
+    TvButton(if (v == -1) "👎 Not for me" else "👎", { state.setLike(key, -1) }, selected = v == -1)
+    TvButton(if (v == 1) "👍 Liked" else "👍", { state.setLike(key, 1) }, selected = v == 1)
 }
 
 // ---------------------------------------------------------------- series page
@@ -296,7 +306,7 @@ private fun SeriesDetailPage(state: AppState, item: SeriesItem) {
     val playFocus = remember { FocusRequester() }
     LaunchedEffect(info) { if (info != null) { delay(50); runCatching { playFocus.requestFocus() } } }
 
-    fun startOf(ep: Episode): Long = state.progress["e${ep.id}"]?.get(0) ?: 0L
+    fun startOf(ep: Episode): Long = state.resumeAt("e${ep.id}")
 
     DetailFrame(backdrop = info?.backdrop, poster = item.cover, title = item.name) {
         val meta = listOfNotNull(

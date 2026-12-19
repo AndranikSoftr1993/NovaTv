@@ -94,8 +94,9 @@ fun SettingsScreen(state: AppState) {
         // ---------- appearance (every profile can pick its own look) ----------
         item { SectionTitle("Layout") }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                UiStyle.entries.forEach { st ->
+            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(UiStyle.entries.size) { i ->
+                    val st = UiStyle.entries[i]
                     LayoutCard(st, Nova.style == st) { Nova.style = st; state.saveTheme() }
                 }
             }
@@ -310,6 +311,22 @@ private fun LayoutSketch(style: UiStyle, focused: Boolean) {
                 for (i in 0..5) r(0.03f, 0.08f + i * 0.13f, 0.17f, 0.07f, if (i == 2) hi else ink)
                 for (i in 0..8) r(0.28f, 0.06f + i * 0.1f, 0.44f, 0.07f, if (i == 3) hi else ink)
                 r(0.76f, 0.06f, 0.2f, 0.25f)
+            }
+            UiStyle.Theater -> {
+                r(0.03f, 0.05f, 0.12f, 0.06f)
+                for (i in 0..3) r(0.3f + i * 0.1f, 0.05f, 0.07f, 0.06f, if (i == 1) hi else ink)
+                r(0.78f, 0.04f, 0.16f, 0.08f)
+                for (i in 0..5) r(0.03f, 0.2f + i * 0.12f, 0.18f, 0.08f, if (i == 2) hi else ink)
+                for (row in 0..2) for (col in 0..4) r(0.25f + col * 0.14f, 0.2f + row * 0.26f, 0.12f, 0.22f)
+                for (i in 0..7) r(0.95f, 0.2f + i * 0.09f, 0.025f, 0.05f)
+            }
+            UiStyle.Studio -> {
+                r(0.0f, 0.0f, 0.2f, 1f, if (focused) Color(0xFFD0D0D6) else Nova.Surface)
+                r(0.03f, 0.05f, 0.06f, 0.06f, hi); r(0.1f, 0.05f, 0.07f, 0.06f)
+                for (i in 0..5) r(0.03f, 0.2f + i * 0.11f, 0.14f, 0.06f, if (i == 2) hi else ink)
+                for (i in 0..7) r(0.24f, 0.08f + i * 0.11f, 0.4f, 0.08f, if (i == 1) hi else ink)
+                r(0.68f, 0.08f, 0.29f, 0.36f, hi.copy(alpha = 0.5f))
+                r(0.68f, 0.5f, 0.2f, 0.06f); r(0.68f, 0.6f, 0.26f, 0.04f)
             }
         }
     }

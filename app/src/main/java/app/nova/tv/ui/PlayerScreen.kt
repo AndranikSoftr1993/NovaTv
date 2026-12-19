@@ -127,6 +127,9 @@ fun PlayerScreen(state: AppState) {
 
     // ---- ui state ----
     var controls by remember { mutableStateOf(true) }
+    // Theater layout: channel list docked beside the video (toggle with "Full screen").
+    val dockable = Nova.style == UiStyle.Theater && isLiveList
+    var docked by remember { mutableStateOf(dockable) }
     var menu by remember { mutableStateOf<Menu?>(null) }
     var channelPanel by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -411,21 +414,22 @@ fun PlayerScreen(state: AppState) {
             now = System.currentTimeMillis()
             posMs = player.currentPosition.coerceAtLeast(0)
             durMs = player.duration.takeIf { it > 0 } ?: 0
-            if (controls && menu == null && !channelPanel && player.isPlaying && now - lastInput > 6_000) hideOverlays()
+            if (controls && !docked && menu == null && !channelPanel && player.isPlaying && now - lastInput > 6_000) hideOverlays()
             if (message != null && !messageSticky && now - lastInput > 5_000 && !buffering) message = null
             if (++tick % 20 == 0 && isVod) saveVodProgress()
             delay(500)
         }
     }
 
-    LaunchedEffect(Unit) { delay(50); runCatching { playFocus.requestFocus() } }
+    LaunchedEffect(Unit) { delay(80); runCatching { (if (docked) panelFocus else playFocus).requestFocus() } }
 
     BackHandler {
         when {
             infoPanel -> { infoPanel = false }
             menu != null -> { menu = null; showControls() }
             channelPanel -> { channelPanel = false; showControls() }
-            controls && !isVod -> hideOverlays()
+            dockable && !docked -> { docked = true; controls = true; scope.launch { delay(60); runCatching { panelFocus.requestFocus() } } }
+            controls && !isVod && !docked -> hideOverlays()
             else -> { saveVodProgress(); state.screen = Screen.Home }
         }
     }
@@ -458,7 +462,7 @@ fun PlayerScreen(state: AppState) {
                     AndroidKey.KEYCODE_CHANNEL_UP -> { zap(-1); swallowUp = code; return@onPreviewKeyEvent true }
                     AndroidKey.KEYCODE_CHANNEL_DOWN -> { zap(+1); swallowUp = code; return@onPreviewKeyEvent true }
                 }
-                if (controls || menu != null || channelPanel) return@onPreviewKeyEvent false
+                if (controls || docked || menu != null || channelPanel) return@onPreviewKeyEvent false
                 // Controls hidden: the remote drives the player directly.
                 val handled = when (code) {
                     AndroidKey.KEYCODE_DPAD_UP -> { if (isLiveList) zap(-1) else showControls(); true }
@@ -482,6 +486,17 @@ fun PlayerScreen(state: AppState) {
                 detectTapGestures(onTap = { if (controls) hideOverlays() else showControls() })
             }
     ) {
+      Row(Modifier.fillMaxSize()) {
+        if (docked) {
+            DockPanel(
+                state = state,
+                list = liveList,
+                current = index,
+                focus = panelFocus,
+                onPick = { i -> index = i; shiftStart = null },
+            )
+        }
+        Box(Modifier.weight(1f).fillMaxHeight()) {
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
@@ -588,7 +603,11 @@ fun PlayerScreen(state: AppState) {
                             } else goLive()
                         }, selected = true)
                     }
-                    if (isLiveList) TvButton("☰  Channels", { channelPanel = true; controls = false }, selected = true)
+                    if (isLiveList && !dockable) TvButton("☰  Channels", { channelPanel = true; controls = false }, selected = true)
+                    if (dockable) TvButton(if (docked) "⛶  Full screen" else "▤  Show channels", {
+                        docked = !docked
+                        if (docked) scope.launch { delay(60); runCatching { panelFocus.requestFocus() } }
+                    }, selected = true)
                     if (pb is Playback.Show) TvButton("Next episode", { if (!nextEpisode()) toast("This is the last episode.") }, selected = true)
                     Spacer(Modifier.weight(1f))
                     TvButton("ⓘ  Stream info", { infoPanel = !infoPanel }, selected = true)
@@ -667,6 +686,8 @@ fun PlayerScreen(state: AppState) {
                 }
             }
         }
+        }
+      }
     }
 }
 
@@ -811,3 +832,63 @@ private fun InfoLine(label: String, value: String) {
 
 private fun kbpsLabel(k: Int): String =
     if (k >= 1000) String.format(Locale.US, "%.1f Mbps", k / 1000f) else "$k kbps"
+
+/** Theater layout: the channel list docked on the left of the video, with a filter box. */
+@Composable
+private fun DockPanel(
+    state: AppState,
+    list: List<Channel>,
+    current: Int,
+    focus: FocusRequester,
+    onPick: (Int) -> Unit,
+) {
+    var filter by remember { mutableStateOf("") }
+    val shown = remember(filter, list) {
+        val q = filter.trim()
+        if (q.isEmpty()) list.indices.toList() else list.indices.filter { list[it].name.contains(q, ignoreCase = true) }
+    }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = (shown.indexOf(current) - 3).coerceAtLeast(0))
+    val groupName = list.getOrNull(current)?.categoryId?.let { id -> state.categories.firstOrNull { it.id == id }?.name } ?: "Channels"
+    Column(Modifier.width(300.dp).fillMaxHeight().background(Nova.Surface).padding(top = 16.dp)) {
+        Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(groupName, style = Nova.Body.copy(fontWeight = FontWeight.Bold, fontSize = 15.sp), maxLines = 1,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text("${list.size}", style = Nova.Small)
+        }
+        Spacer(Modifier.height(8.dp))
+        androidx.compose.material3.OutlinedTextField(
+            value = filter,
+            onValueChange = { filter = it },
+            singleLine = true,
+            placeholder = { Text("⌕  Filter channels", color = Nova.Dim, fontSize = 13.sp) },
+            textStyle = Nova.Body.copy(fontSize = 13.sp),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.padding(horizontal = 12.dp).fillMaxWidth().height(50.dp),
+            colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = Color.White, unfocusedBorderColor = Nova.Line,
+                focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Color.White,
+            ),
+        )
+        Spacer(Modifier.height(8.dp))
+        LazyColumn(state = listState, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)) {
+            items(shown.size, key = { list[shown[it]].streamId }) { k ->
+                val i = shown[k]
+                val ch = list[i]
+                Box(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                        .background(if (i == current) Nova.Accent.copy(alpha = 0.28f) else Color.Transparent)
+                ) {
+                    if (i == current) Box(Modifier.align(Alignment.CenterStart).width(3.dp).height(30.dp).background(Nova.Accent))
+                    ChannelRow(
+                        channel = ch,
+                        favorite = state.isFavorite(ch.streamId),
+                        modifier = if (i == current) Modifier.focusRequester(focus) else Modifier,
+                        onFocused = {},
+                        onClick = { onPick(i) },
+                        onLongPress = { state.toggleFavorite(ch.streamId) },
+                    )
+                }
+            }
+        }
+    }
+}

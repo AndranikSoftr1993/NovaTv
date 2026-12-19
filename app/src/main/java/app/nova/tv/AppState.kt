@@ -25,7 +25,13 @@ enum class Screen { Login, Locked, Loading, Profiles, Home, Player, SetPin }
 enum class Tab { All, Favorites }
 
 /** Pages reachable from the left-side menu. */
-enum class Section { Home, Search, Live, Favorites, Guide, Movies, Settings }
+enum class Section { Home, Search, Live, Favorites, Guide, Movies, Series, Lists, Settings }
+enum class ChannelSort(val label: String) { Default("Default order"), Name("A–Z"), Number("Number") }
+/** How the Live & Media layout shows channels. */
+enum class StudioView { List, Guide, Channel }
+
+/** A channel list the user made ("Sports", "Kids", …). */
+data class UserList(val id: Int, val name: String, val ids: List<Int>)
 enum class MediaTab { Movies, Series, MyList }
 
 /** What the player is showing. */
@@ -91,6 +97,23 @@ class AppState(val store: SecureStore) {
     var guideCategoryId by mutableStateOf<String?>(null)
     var focusedStreamId by mutableStateOf<Int?>(null)
     var playback by mutableStateOf<Playback?>(null)
+    // ---------- Theater layout ----------
+    /** null = all channels, FAVORITES_KEY = favorites, else a category id. */
+    var theaterCategory by mutableStateOf<String?>(null)
+    var channelSort by mutableStateOf(ChannelSort.Default)
+
+    // ---------- Live & Media layout ----------
+    var studioMedia by mutableStateOf(false)
+    var studioView by mutableStateOf(StudioView.List)
+    /** -1 = all channels, -2 = favorites, otherwise a [UserList] id. */
+    var studioList by mutableStateOf(-1)
+    var studioChannel by mutableStateOf<Channel?>(null)
+
+    // ---------- per-profile extras ----------
+    val userLists = mutableStateListOf<UserList>()
+    /** "m<id>" / "s<id>" → 1 (liked) or -1 (disliked). */
+    val likes = mutableStateMapOf<String, Int>()
+
     /** Where to go after the PIN is entered (e.g. leaving a kids profile). */
     var unlockTarget: Screen? = null
 
@@ -214,10 +237,26 @@ class AppState(val store: SecureStore) {
                 val o = JSONObject(raw)
                 o.keys().forEach { k ->
                     val a = o.getJSONArray(k)
-                    progress[k] = longArrayOf(a.getLong(0), a.getLong(1), a.optLong(2))
+                    progress[k] = LongArray(a.length().coerceAtLeast(3)) { i -> a.optLong(i) }
                 }
             }
         }
+        userLists.clear()
+        store.getSecret("lists_${p.id}")?.let { raw ->
+            runCatching {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val ids = o.getJSONArray("ids")
+                    userLists += UserList(o.getInt("id"), o.getString("name"), (0 until ids.length()).map { ids.getInt(it) })
+                }
+            }
+        }
+        likes.clear()
+        store.getSecret("likes_${p.id}")?.let { raw ->
+            runCatching { val o = JSONObject(raw); o.keys().forEach { k -> likes[k] = o.getInt(k) } }
+        }
+        studioList = -1; studioChannel = null; studioView = StudioView.List; theaterCategory = null
         Nova.decode(store.getSecret("theme_${p.id}") ?: store.getSecret("theme_last"))
         section = Section.Home; detail = null; categoryId = null; mediaCategoryId = null
         focusedStreamId = null; searchQuery = ""
@@ -328,26 +367,91 @@ class AppState(val store: SecureStore) {
     }
 
     fun saveProgress(key: String, posMs: Long, durMs: Long) {
-        // Finished (or barely started): forget the position so it starts fresh next time.
-        if (durMs > 0 && (posMs > durMs * 0.95 || posMs < 30_000)) {
-            if (posMs > durMs * 0.95) progress.remove(key)
-        } else {
-            progress[key] = longArrayOf(posMs, durMs, System.currentTimeMillis())
+        when {
+            durMs <= 0 -> return
+            // Finished: remember it as watched (position = length).
+            posMs > durMs * 0.95 -> progress[key] = longArrayOf(durMs, durMs, System.currentTimeMillis())
+            // Barely started: don't keep a position.
+            posMs < 30_000 -> if (progress[key]?.let { isWatched(it) } != true) progress.remove(key)
+            else -> progress[key] = longArrayOf(posMs, durMs, System.currentTimeMillis())
         }
         persistProgress()
     }
 
-    fun rememberEpisode(seriesId: Int, episodeId: Int) {
-        progress["s$seriesId"] = longArrayOf(episodeId.toLong(), 0, System.currentTimeMillis())
+    /** Where to resume a movie or episode (0 = from the start, also when it was finished). */
+    fun resumeAt(key: String): Long = progress[key]?.takeIf { !isWatched(it) }?.get(0) ?: 0L
+
+    fun watched(key: String): Boolean = progress[key]?.let { isWatched(it) } == true
+
+    private fun isWatched(v: LongArray) = v[1] > 0 && v[0] >= v[1] * 0.95
+
+    fun rememberEpisode(seriesId: Int, episodeId: Int, season: Int = 0, number: Int = 0) {
+        progress["s$seriesId"] = longArrayOf(episodeId.toLong(), 0, System.currentTimeMillis(), season.toLong(), number.toLong())
         persistProgress()
     }
 
     private fun persistProgress() {
-        // Keep the 300 most recent entries.
-        val entries = progress.entries.sortedByDescending { it.value[2] }.take(300)
+        // Keep the 400 most recent entries.
+        val entries = progress.entries.sortedByDescending { it.value.getOrElse(2) { 0 } }.take(400)
         val o = JSONObject()
-        entries.forEach { (k, v) -> o.put(k, JSONArray().put(v[0]).put(v[1]).put(v[2])) }
+        entries.forEach { (k, v) -> o.put(k, JSONArray().apply { v.forEach { put(it) } }) }
         store.putSecret("pos_${pid()}", o.toString())
+    }
+
+    // ---------- likes ----------
+
+    fun setLike(key: String, value: Int) {
+        if (likes[key] == value) likes.remove(key) else likes[key] = value
+        val o = JSONObject()
+        likes.forEach { (k, v) -> o.put(k, v) }
+        store.putSecret("likes_${pid()}", o.toString())
+    }
+
+    // ---------- custom channel lists ----------
+
+    private fun saveLists() {
+        val arr = JSONArray()
+        userLists.forEach { l ->
+            arr.put(JSONObject().put("id", l.id).put("name", l.name).put("ids", JSONArray().apply { l.ids.forEach { put(it) } }))
+        }
+        store.putSecret("lists_${pid()}", arr.toString())
+    }
+
+    fun createList(name: String, firstChannel: Int? = null): UserList {
+        val id = (userLists.maxOfOrNull { it.id } ?: 0) + 1
+        val l = UserList(id, name.trim().ifEmpty { "List $id" }.take(24), listOfNotNull(firstChannel))
+        userLists += l
+        saveLists()
+        return l
+    }
+
+    fun toggleInList(listId: Int, streamId: Int) {
+        val i = userLists.indexOfFirst { it.id == listId }
+        if (i < 0) return
+        val l = userLists[i]
+        userLists[i] = l.copy(ids = if (streamId in l.ids) l.ids - streamId else l.ids + streamId)
+        saveLists()
+    }
+
+    fun deleteList(listId: Int) {
+        userLists.removeAll { it.id == listId }
+        if (studioList == listId) studioList = -1
+        saveLists()
+    }
+
+    fun channelsOfList(listId: Int): List<Channel> {
+        val byId = channels.associateBy { it.streamId }
+        return when (listId) {
+            -1 -> channels
+            -2 -> favorites.mapNotNull { byId[it] }
+            else -> userLists.firstOrNull { it.id == listId }?.ids?.mapNotNull { byId[it] }.orEmpty()
+        }
+    }
+
+    fun sorted(list: List<Channel>): List<Channel> = when (channelSort) {
+        ChannelSort.Default -> list
+        ChannelSort.Name -> list.sortedBy { it.name.lowercase() }
+        ChannelSort.Number -> list.sortedBy { it.number }
     }
 
     // ================================================================ navigation
@@ -356,8 +460,10 @@ class AppState(val store: SecureStore) {
         section = s
         detail = null
         when (s) {
-            Section.Live -> tab = Tab.All
-            Section.Favorites -> tab = Tab.Favorites
+            Section.Live -> { tab = Tab.All; if (theaterCategory == FAVORITES_KEY) theaterCategory = null }
+            Section.Favorites -> { tab = Tab.Favorites; theaterCategory = FAVORITES_KEY }
+            Section.Series -> mediaTab = MediaTab.Series
+            Section.Movies -> if (mediaTab == MediaTab.Series && Nova.style == app.nova.tv.ui.UiStyle.Theater) mediaTab = MediaTab.Movies
             else -> {}
         }
     }
@@ -379,7 +485,7 @@ class AppState(val store: SecureStore) {
     }
 
     fun playEpisode(series: SeriesItem, ep: Episode, all: List<Episode>, startMs: Long = 0) {
-        rememberEpisode(series.id, ep.id)
+        rememberEpisode(series.id, ep.id, ep.season, ep.number)
         playback = Playback.Show(series, ep, all, startMs)
         screen = Screen.Player
     }
@@ -445,6 +551,7 @@ class AppState(val store: SecureStore) {
 
     companion object {
         const val MAX_PROFILES = 6
+        const val FAVORITES_KEY = "__favorites__"
         const val AVATAR_COLORS = 6
 
         private val KIDS = Regex(

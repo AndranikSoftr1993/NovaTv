@@ -106,10 +106,14 @@ fun MainShell(state: AppState) {
             Section.Search -> SearchSection(state, grabFocus)
             Section.Live, Section.Favorites -> ChannelListSection(state, grabFocus)
             Section.Guide -> GuideSection(state, grabFocus)
-            Section.Movies -> MoviesSection(state, grabFocus)
+            Section.Movies, Section.Series -> MoviesSection(state, grabFocus)
+            Section.Lists -> ChannelListSection(state, grabFocus)
             Section.Settings -> SettingsScreen(state)
         }
     }
+
+    if (Nova.style == UiStyle.Theater) { TheaterShell(state); return }
+    if (Nova.style == UiStyle.Studio) { StudioShell(state); return }
 
     if (Nova.style == UiStyle.Cinema) {
         Column(Modifier.fillMaxSize()) {
@@ -309,7 +313,7 @@ private fun TopNavItem(label: String, selected: Boolean, onClick: () -> Unit) {
 
 /** Small TV-screen icon for "Live TV" (not in the core icon set). */
 @Composable
-private fun TvGlyph(tint: Color) {
+internal fun TvGlyph(tint: Color) {
     Canvas(Modifier.size(20.dp)) {
         val w = size.width
         val h = size.height
@@ -325,7 +329,7 @@ private fun TvGlyph(tint: Color) {
 }
 
 @Composable
-private fun GuideGlyph(tint: Color) {
+internal fun GuideGlyph(tint: Color) {
     Canvas(Modifier.size(20.dp)) {
         val w = size.width
         val h = size.height
@@ -339,7 +343,7 @@ private fun GuideGlyph(tint: Color) {
 }
 
 @Composable
-private fun FilmGlyph(tint: Color) {
+internal fun FilmGlyph(tint: Color) {
     Canvas(Modifier.size(20.dp)) {
         val w = size.width
         val h = size.height
@@ -356,7 +360,7 @@ private fun FilmGlyph(tint: Color) {
 // ---------------------------------------------------------------- home page
 
 @Composable
-private fun HomeSection(state: AppState, grabFocus: Boolean) {
+internal fun HomeSection(state: AppState, grabFocus: Boolean) {
     val byId = remember(state.channels) { state.channels.associateBy { it.streamId } }
     val favs = state.favorites.toList().mapNotNull { byId[it] }
     val recent = state.recents.toList().mapNotNull { byId[it] }
@@ -370,6 +374,7 @@ private fun HomeSection(state: AppState, grabFocus: Boolean) {
         val shows = state.series.associateBy { it.id }
         state.progress.entries
             .filter { it.key.startsWith("m") || it.key.startsWith("s") }
+            .filter { !(it.key.startsWith("m") && state.watched(it.key)) }
             .sortedByDescending { it.value[2] }
             .mapNotNull { (k, _) ->
                 val id = k.drop(1).toIntOrNull() ?: return@mapNotNull null
@@ -577,7 +582,7 @@ private fun ChannelCard(channel: Channel, star: Boolean, live: Boolean, onClick:
 // ---------------------------------------------------------------- search page
 
 @Composable
-private fun SearchSection(state: AppState, grabFocus: Boolean) {
+internal fun SearchSection(state: AppState, grabFocus: Boolean) {
     val listState = rememberLazyListState()
     val q = state.searchQuery.trim()
     val results = remember(q, state.channels) {
