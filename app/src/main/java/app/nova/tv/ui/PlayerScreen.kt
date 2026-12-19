@@ -522,7 +522,7 @@ fun PlayerScreen(state: AppState) {
         }
 
         // ---------- bottom control bar ----------
-        AnimatedVisibility(
+        androidx.compose.animation.AnimatedVisibility(
             visible = controls,
             enter = fadeIn(), exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
